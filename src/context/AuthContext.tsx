@@ -5,19 +5,28 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { User } from 'firebase/auth';
+import type { User } from '@supabase/supabase-js';
 import {
   logoutUser,
+  signInWithEmail,
   signInWithGoogle,
+  signUpWithEmail,
   subscribeToAuth,
-} from '../lib/firebase.ts';
+} from '../lib/supabase/auth.ts';
+import { supabase } from '../lib/supabase/client.ts';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   authError: string | null;
-  getIdToken: () => Promise<string>;
+  getAccessToken: () => Promise<string>;
   login: () => Promise<void>;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
+  signUp: (
+    email: string,
+    password: string,
+    displayName: string
+  ) => Promise<void>;
   logout: () => Promise<void>;
   clearError: () => void;
 }
@@ -37,11 +46,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsubscribe;
   }, []);
 
-  const getIdToken = async () => {
-    if (!user) {
+  const getAccessToken = async (): Promise<string> => {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      throw error;
+    }
+    if (!data.session?.access_token) {
       throw new Error('Utilisateur non connecté.');
     }
-    return user.getIdToken();
+    return data.session.access_token;
   };
 
   const login = async () => {
@@ -57,6 +70,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const loginWithEmail = async (email: string, password: string) => {
+    setAuthError(null);
+    try {
+      await signInWithEmail(email, password);
+    } catch (err) {
+      console.error('Email sign-in error:', err);
+      setAuthError('La connexion a échoué. Vérifie tes identifiants.');
+      throw err;
+    }
+  };
+
+  const signUp = async (
+    email: string,
+    password: string,
+    displayName: string
+  ) => {
+    setAuthError(null);
+    try {
+      await signUpWithEmail(email, password, displayName);
+    } catch (err) {
+      console.error('Email sign-up error:', err);
+      setAuthError('La création du compte a échoué. Réessaie.');
+      throw err;
+    }
+  };
+
   const logout = async () => {
     setAuthError(null);
     await logoutUser();
@@ -68,8 +107,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         loading,
         authError,
-        getIdToken,
+        getAccessToken,
         login,
+        loginWithEmail,
+        signUp,
         logout,
         clearError: () => setAuthError(null),
       }}

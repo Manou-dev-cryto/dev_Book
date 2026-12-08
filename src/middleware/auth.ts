@@ -1,18 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrCreateUser } from '../db/users.ts';
-
-export interface DbUser {
-  id: number;
-  uid: string;
-  email: string;
-  displayName: string | null;
-}
+import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { createRequestSupabaseClient } from '../lib/supabase/server.ts';
+import type { Database } from '../types/database.ts';
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
-  dbUser?: DbUser;
+  user?: User;
+  supabase?: SupabaseClient<Database>;
 }
 
 export const requireAuth = async (
@@ -21,36 +14,34 @@ export const requireAuth = async (
   next: NextFunction
 ) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentification requise.' });
     return;
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
+  const accessToken = authHeader.slice('Bearer '.length).trim();
+  if (!accessToken) {
     res.status(401).json({ error: 'Jeton d’authentification manquant.' });
     return;
   }
 
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
-    req.user = decodedToken;
+    const supabase = createRequestSupabaseClient(accessToken);
+    const { data, error } = await supabase.auth.getUser(accessToken);
+    if (error || !data.user) {
+      res.status(401).json({
+        error: 'Session invalide ou expirée. Reconnecte-toi.',
+      });
+      return;
+    }
 
-    const email = decodedToken.email || `${decodedToken.uid}@users.devbook.local`;
-    const displayName =
-      typeof decodedToken.name === 'string' ? decodedToken.name : null;
-
-    const dbUser = await getOrCreateUser(decodedToken.uid, email, displayName);
-    req.dbUser = {
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-      displayName: dbUser.displayName,
-    };
-
+    req.supabase = supabase;
+    req.user = data.user;
     next();
   } catch (error) {
-    console.error('Auth verification error:', error);
-    res.status(401).json({ error: 'Session invalide ou expirée. Reconnecte-toi.' });
+    console.error('Supabase authentication failed:', error);
+    res.status(503).json({
+      error: 'Le service d’authentification est momentanément indisponible.',
+    });
   }
 };

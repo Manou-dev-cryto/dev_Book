@@ -8,7 +8,7 @@ interface FavoritesViewProps {
   error: string | null;
   onRetry: () => void;
   onToggleFavorite: (resource: ResourceItem) => Promise<void>;
-  onOpenOrigin: (notebookId: number, pageNumber: number) => void;
+  onOpenOrigin: (notebookId: string, pageNumber: number) => void;
 }
 
 export function FavoritesView({

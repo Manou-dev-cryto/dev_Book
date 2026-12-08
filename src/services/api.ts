@@ -50,12 +50,12 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  getNotebook: (getToken: TokenGetter, notebookId: number) =>
+  getNotebook: (getToken: TokenGetter, notebookId: string) =>
     apiFetch<NotebookDetail>(`/notebooks/${notebookId}`, getToken),
 
   updateNotebook: (
     getToken: TokenGetter,
-    notebookId: number,
+    notebookId: string,
     payload: { title: string; description: string }
   ) =>
     apiFetch<NotebookSummary>(`/notebooks/${notebookId}`, getToken, {
@@ -63,24 +63,33 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  deleteNotebook: (getToken: TokenGetter, notebookId: number) =>
-    apiFetch<{ deletedId: number }>(`/notebooks/${notebookId}`, getToken, {
+  deleteNotebook: (getToken: TokenGetter, notebookId: string) =>
+    apiFetch<{ deletedId: string }>(`/notebooks/${notebookId}`, getToken, {
       method: 'DELETE',
     }),
 
-  createPage: (getToken: TokenGetter, notebookId: number) =>
+  createPage: (getToken: TokenGetter, notebookId: string) =>
     apiFetch<PageDetail>(`/notebooks/${notebookId}/pages`, getToken, {
       method: 'POST',
     }),
 
-  deletePage: (getToken: TokenGetter, pageId: number) =>
-    apiFetch<{ deletedId: number }>(`/pages/${pageId}`, getToken, {
+  getPagesByNotebook: (getToken: TokenGetter, notebookId: string) =>
+    apiFetch<PageDetail[]>(`/notebooks/${notebookId}/pages`, getToken),
+
+  getPageById: (getToken: TokenGetter, pageId: string) =>
+    apiFetch<PageDetail>(`/pages/${pageId}`, getToken),
+
+  getResourcesByPage: (getToken: TokenGetter, pageId: string) =>
+    apiFetch<ResourceItem[]>(`/pages/${pageId}/resources`, getToken),
+
+  deletePage: (getToken: TokenGetter, pageId: string) =>
+    apiFetch<{ deletedId: string }>(`/pages/${pageId}`, getToken, {
       method: 'DELETE',
     }),
 
   createResource: (
     getToken: TokenGetter,
-    pageId: number,
+    pageId: string,
     payload: {
       title: string;
       url: string;
@@ -98,7 +107,7 @@ export const devbookApi = {
 
   updateResource: (
     getToken: TokenGetter,
-    resourceId: number,
+    resourceId: string,
     payload: {
       title: string;
       url: string;
@@ -114,17 +123,28 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  deleteResource: (getToken: TokenGetter, resourceId: number) =>
-    apiFetch<{ deletedId: number }>(`/resources/${resourceId}`, getToken, {
+  deleteResource: (getToken: TokenGetter, resourceId: string) =>
+    apiFetch<{ deletedId: string }>(`/resources/${resourceId}`, getToken, {
       method: 'DELETE',
     }),
 
-  toggleFavorite: (getToken: TokenGetter, resourceId: number) =>
+  toggleFavorite: (getToken: TokenGetter, resourceId: string) =>
     apiFetch<{ isFavorite: boolean }>(
       `/resources/${resourceId}/favorite`,
       getToken,
       { method: 'POST' }
     ),
+
+  addFavorite: (getToken: TokenGetter, resourceId: string) =>
+    apiFetch<void>('/favorites', getToken, {
+      method: 'POST',
+      body: JSON.stringify({ resourceId }),
+    }),
+
+  removeFavorite: (getToken: TokenGetter, resourceId: string) =>
+    apiFetch<void>(`/favorites/${resourceId}`, getToken, {
+      method: 'DELETE',
+    }),
 
   listFavorites: (getToken: TokenGetter) =>
     apiFetch<ResourceItem[]>('/favorites', getToken),
