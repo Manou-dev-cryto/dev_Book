@@ -1,5 +1,7 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database, NotebookRow } from '../types/database.ts';
+import 'server-only';
+import { and, count, countDistinct, desc, eq } from 'drizzle-orm';
+import { getDb } from '../db/index.ts';
+import { favorites, notebooks, pages, resources } from '../db/schema.ts';
 import type { NotebookInput } from '../types/devbook.ts';
 import { ServiceError } from './errors.ts';
 import {
@@ -9,176 +11,118 @@ import {
   toResourceItem,
 } from './mappers.ts';
 
-type Client = SupabaseClient<Database>;
-
-export async function createNotebook(
-  client: Client,
-  input: NotebookInput
-): Promise<NotebookRow> {
-  const { data, error } = await client.rpc('create_notebook', {
-    p_title: input.title,
-    p_description: input.description,
+export async function createNotebook(userId: string, input: NotebookInput) {
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const [notebook] = await tx
+      .insert(notebooks)
+      .values({ userId, title: input.title, description: input.description })
+      .returning();
+    if (!notebook) {
+      throw new ServiceError('Impossible de créer le cahier.', 500);
+    }
+    await tx.insert(pages).values({ notebookId: notebook.id, pageNumber: 1 });
+    return notebook;
   });
-  if (error) throw error;
-  const notebook = data?.[0];
-  if (!notebook) {
-    throw new ServiceError('Impossible de créer le cahier.', 500);
-  }
-  return notebook;
 }
 
-export async function getNotebooks(
-  client: Client,
-  userId: string
-) {
-  const { data: notebooks, error: notebooksError } = await client
-    .from('notebooks')
-    .select('*')
-    .eq('user_id', userId)
-    .order('updated_at', { ascending: false });
-  if (notebooksError) throw notebooksError;
-  if (!notebooks?.length) return [];
+export async function getNotebooks(userId: string) {
+  const db = getDb();
+  const rows = await db
+    .select({
+      notebook: notebooks,
+      pageCount: countDistinct(pages.id),
+      resourceCount: count(resources.id),
+    })
+    .from(notebooks)
+    .leftJoin(pages, eq(pages.notebookId, notebooks.id))
+    .leftJoin(resources, eq(resources.pageId, pages.id))
+    .where(eq(notebooks.userId, userId))
+    .groupBy(notebooks.id)
+    .orderBy(desc(notebooks.updatedAt));
 
-  const notebookIds = notebooks.map((notebook) => notebook.id);
-  const { data: pages, error: pagesError } = await client
-    .from('pages')
-    .select('id, notebook_id')
-    .in('notebook_id', notebookIds);
-  if (pagesError) throw pagesError;
-
-  const pageIds = (pages ?? []).map((page) => page.id);
-  const { data: resources, error: resourcesError } = pageIds.length
-    ? await client.from('resources').select('page_id').in('page_id', pageIds)
-    : { data: [], error: null };
-  if (resourcesError) throw resourcesError;
-
-  const pageCountByNotebook = new Map<string, number>();
-  const resourceCountByNotebook = new Map<string, number>();
-  const notebookIdByPageId = new Map(
-    (pages ?? []).map((page) => [page.id, page.notebook_id])
+  return rows.map(({ notebook, pageCount, resourceCount }) =>
+    toNotebookSummary(notebook, Number(pageCount), Number(resourceCount))
   );
+}
 
-  for (const page of pages ?? []) {
-    pageCountByNotebook.set(
-      page.notebook_id,
-      (pageCountByNotebook.get(page.notebook_id) ?? 0) + 1
-    );
-  }
-  for (const resource of resources ?? []) {
-    const notebookId = notebookIdByPageId.get(resource.page_id);
-    if (notebookId) {
-      resourceCountByNotebook.set(
-        notebookId,
-        (resourceCountByNotebook.get(notebookId) ?? 0) + 1
+export async function getNotebookById(userId: string, notebookId: string) {
+  const db = getDb();
+  const rows = await db
+    .select({
+      notebook: notebooks,
+      page: pages,
+      resource: resources,
+      favoriteResourceId: favorites.resourceId,
+    })
+    .from(notebooks)
+    .leftJoin(pages, eq(pages.notebookId, notebooks.id))
+    .leftJoin(resources, eq(resources.pageId, pages.id))
+    .leftJoin(
+      favorites,
+      and(
+        eq(favorites.resourceId, resources.id),
+        eq(favorites.userId, userId)
+      )
+    )
+    .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, userId)))
+    .orderBy(pages.pageNumber, resources.position);
+
+  const first = rows[0];
+  if (!first) throw new ServiceError('Cahier introuvable.', 404);
+
+  const pagesById = new Map<
+    string,
+    { page: NonNullable<typeof first.page>; resources: ReturnType<typeof toResourceItem>[] }
+  >();
+
+  for (const row of rows) {
+    if (!row.page) continue;
+    let entry = pagesById.get(row.page.id);
+    if (!entry) {
+      entry = { page: row.page, resources: [] };
+      pagesById.set(row.page.id, entry);
+    }
+    if (row.resource) {
+      entry.resources.push(
+        toResourceItem(row.resource, row.favoriteResourceId !== null)
       );
     }
   }
 
-  return notebooks.map((notebook) =>
-    toNotebookSummary(
-      notebook,
-      pageCountByNotebook.get(notebook.id) ?? 0,
-      resourceCountByNotebook.get(notebook.id) ?? 0
-    )
-  );
-}
-
-export async function getNotebookById(
-  client: Client,
-  userId: string,
-  notebookId: string
-) {
-  const { data: notebook, error: notebookError } = await client
-    .from('notebooks')
-    .select('*')
-    .eq('id', notebookId)
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (notebookError) throw notebookError;
-  if (!notebook) throw new ServiceError('Cahier introuvable.', 404);
-
-  const { data: pages, error: pagesError } = await client
-    .from('pages')
-    .select('*')
-    .eq('notebook_id', notebookId)
-    .order('page_number');
-  if (pagesError) throw pagesError;
-
-  const pageIds = (pages ?? []).map((page) => page.id);
-  const { data: resources, error: resourcesError } = pageIds.length
-    ? await client
-        .from('resources')
-        .select('*')
-        .in('page_id', pageIds)
-        .order('position')
-    : { data: [], error: null };
-  if (resourcesError) throw resourcesError;
-
-  const resourceIds = (resources ?? []).map((resource) => resource.id);
-  const { data: favorites, error: favoritesError } =
-    resourceIds.length > 0
-      ? await client
-          .from('favorites')
-          .select('resource_id')
-          .eq('user_id', userId)
-          .in('resource_id', resourceIds)
-      : { data: [], error: null };
-  if (favoritesError) throw favoritesError;
-
-  const favoriteIds = new Set(
-    (favorites ?? []).map((favorite) => favorite.resource_id)
-  );
-  const resourcesByPage = new Map<string, typeof resources>();
-  for (const resource of resources ?? []) {
-    const pageResources = resourcesByPage.get(resource.page_id) ?? [];
-    pageResources.push(resource);
-    resourcesByPage.set(resource.page_id, pageResources);
-  }
-
   return toNotebookDetail(
-    notebook,
-    (pages ?? []).map((page) =>
-      toPageDetail(
-        page,
-        (resourcesByPage.get(page.id) ?? []).map((resource) =>
-          toResourceItem(resource, favoriteIds.has(resource.id))
-        )
-      )
+    first.notebook,
+    [...pagesById.values()].map(({ page, resources: pageResources }) =>
+      toPageDetail(page, pageResources)
     )
   );
 }
 
 export async function updateNotebook(
-  client: Client,
   userId: string,
   notebookId: string,
   input: NotebookInput
-): Promise<NotebookRow> {
-  const { data, error } = await client
-    .from('notebooks')
-    .update({ title: input.title, description: input.description })
-    .eq('id', notebookId)
-    .eq('user_id', userId)
-    .select('*')
-    .maybeSingle();
-  if (error) throw error;
-  if (!data) throw new ServiceError('Cahier introuvable.', 404);
-  return data;
+) {
+  const db = getDb();
+  const [notebook] = await db
+    .update(notebooks)
+    .set({
+      title: input.title,
+      description: input.description,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, userId)))
+    .returning();
+  if (!notebook) throw new ServiceError('Cahier introuvable.', 404);
+  return notebook;
 }
 
-export async function deleteNotebook(
-  client: Client,
-  userId: string,
-  notebookId: string
-): Promise<string> {
-  const { data, error } = await client
-    .from('notebooks')
-    .delete()
-    .eq('id', notebookId)
-    .eq('user_id', userId)
-    .select('id')
-    .maybeSingle();
-  if (error) throw error;
-  if (!data) throw new ServiceError('Cahier introuvable.', 404);
-  return data.id;
+export async function deleteNotebook(userId: string, notebookId: string) {
+  const db = getDb();
+  const [deleted] = await db
+    .delete(notebooks)
+    .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, userId)))
+    .returning({ id: notebooks.id });
+  if (!deleted) throw new ServiceError('Cahier introuvable.', 404);
+  return deleted.id;
 }

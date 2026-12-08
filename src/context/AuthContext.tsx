@@ -1,25 +1,19 @@
+'use client';
+
 import {
   createContext,
+  useCallback,
   useContext,
-  useEffect,
   useState,
   type ReactNode,
 } from 'react';
-import type { User } from '@supabase/supabase-js';
-import {
-  logoutUser,
-  signInWithEmail,
-  signInWithGoogle,
-  signUpWithEmail,
-  subscribeToAuth,
-} from '../lib/supabase/auth.ts';
-import { supabase } from '../lib/supabase/client.ts';
+import { SessionProvider, signIn, signOut, useSession } from 'next-auth/react';
+import { useRouter } from 'next/navigation';
 
 interface AuthContextValue {
-  user: User | null;
+  user: { id: string; email?: string | null; name?: string | null } | null;
   loading: boolean;
   authError: string | null;
-  getAccessToken: () => Promise<string>;
   login: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   signUp: (
@@ -33,81 +27,104 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+async function submitPasswordAuth(
+  path: string,
+  payload: Record<string, string>
+) {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error('Le service de connexion est momentanément indisponible.');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof data?.error === 'string'
+        ? data.error
+        : 'La demande de connexion a échoué.'
+    );
+  }
+}
+
+function AuthStateProvider({ children }: { children: ReactNode }) {
+  const { data: session, status, update } = useSession();
+  const router = useRouter();
   const [authError, setAuthError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const unsubscribe = subscribeToAuth((nextUser) => {
-      setUser(nextUser);
-      setLoading(false);
-    });
-    return unsubscribe;
-  }, []);
-
-  const getAccessToken = async (): Promise<string> => {
-    const { data, error } = await supabase.auth.getSession();
-    if (error) {
+  const login = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signIn('google', { redirectTo: '/dashboard' });
+    } catch (error) {
+      setAuthError(
+        'La connexion Google est indisponible. Vérifie la configuration OAuth puis réessaie.'
+      );
       throw error;
     }
-    if (!data.session?.access_token) {
-      throw new Error('Utilisateur non connecté.');
-    }
-    return data.session.access_token;
-  };
+  }, []);
 
-  const login = async () => {
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      console.error('Google sign-in error:', err);
-      setAuthError(
-        'La connexion a été annulée ou n’a pas abouti. Réessaie.'
-      );
-      throw err;
-    }
-  };
+  const loginWithEmail = useCallback(
+    async (email: string, password: string) => {
+      setAuthError(null);
+      try {
+        await submitPasswordAuth('/api/password-auth/login', {
+          email,
+          password,
+        });
+        await update();
+        router.replace('/dashboard');
+        router.refresh();
+      } catch (error) {
+        setAuthError(
+          error instanceof Error ? error.message : 'La connexion a échoué.'
+        );
+        throw error;
+      }
+    },
+    [router, update]
+  );
 
-  const loginWithEmail = async (email: string, password: string) => {
-    setAuthError(null);
-    try {
-      await signInWithEmail(email, password);
-    } catch (err) {
-      console.error('Email sign-in error:', err);
-      setAuthError('La connexion a échoué. Vérifie tes identifiants.');
-      throw err;
-    }
-  };
+  const signUp = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      setAuthError(null);
+      try {
+        await submitPasswordAuth('/api/password-auth/register', {
+          email,
+          password,
+          displayName,
+        });
+        await update();
+        router.replace('/dashboard');
+        router.refresh();
+      } catch (error) {
+        setAuthError(
+          error instanceof Error
+            ? error.message
+            : 'La création du compte a échoué.'
+        );
+        throw error;
+      }
+    },
+    [router, update]
+  );
 
-  const signUp = async (
-    email: string,
-    password: string,
-    displayName: string
-  ) => {
+  const logout = useCallback(async () => {
     setAuthError(null);
-    try {
-      await signUpWithEmail(email, password, displayName);
-    } catch (err) {
-      console.error('Email sign-up error:', err);
-      setAuthError('La création du compte a échoué. Réessaie.');
-      throw err;
-    }
-  };
-
-  const logout = async () => {
-    setAuthError(null);
-    await logoutUser();
-  };
+    await signOut({ redirectTo: '/login' });
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
-        user,
-        loading,
+        user: session?.user?.id ? session.user : null,
+        loading: status === 'loading',
         authError,
-        getAccessToken,
         login,
         loginWithEmail,
         signUp,
@@ -120,10 +137,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+export function AuthProvider({ children }: { children: ReactNode }) {
+  return (
+    <SessionProvider>
+      <AuthStateProvider>{children}</AuthStateProvider>
+    </SessionProvider>
+  );
+}
+
 export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used within AuthProvider');
-  }
-  return ctx;
+  const context = useContext(AuthContext);
+  if (!context) throw new Error('useAuth must be used within AuthProvider');
+  return context;
 }

@@ -1,10 +1,31 @@
-import { useState } from 'react';
-import { BookMarked, Layers, Search, ShieldCheck } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext.tsx';
+'use client';
 
-export function LoginScreen() {
-  const { login, authError, clearError } = useAuth();
+import { useEffect, useState, type FormEvent } from 'react';
+import { BookMarked, Layers, Search, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '../../context/AuthContext.tsx';
+import heroImage from '../../assets/images/devbook_desk_hero_1796742705258.jpg';
+
+export function LoginScreen({
+  mode = 'login',
+  initialError,
+}: {
+  mode?: 'login' | 'register';
+  initialError?: string;
+}) {
+  const { user, loading, login, loginWithEmail, signUp, authError, clearError } =
+    useAuth();
+  const router = useRouter();
   const [signingIn, setSigningIn] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const isRegister = mode === 'register';
+
+  useEffect(() => {
+    if (!loading && user) router.replace('/dashboard');
+  }, [loading, router, user]);
 
   const handleLogin = async () => {
     if (signingIn) return;
@@ -14,6 +35,24 @@ export function LoginScreen() {
       await login();
     } catch {
       // Error surfaced via authError in context
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleEmailSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (signingIn) return;
+    setSigningIn(true);
+    clearError();
+    try {
+      if (isRegister) {
+        await signUp(email, password, displayName);
+      } else {
+        await loginWithEmail(email, password);
+      }
+    } catch {
+      // Error is shown through authError.
     } finally {
       setSigningIn(false);
     }
@@ -75,12 +114,12 @@ export function LoginScreen() {
             </div>
 
             <div className="mt-8 pt-6 border-t border-[#E2D9C8]">
-              {authError && (
+              {(authError || initialError) && (
                 <div
                   role="alert"
                   className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
                 >
-                  {authError}
+                  {authError ?? initialError}
                 </div>
               )}
 
@@ -113,11 +152,81 @@ export function LoginScreen() {
                   />
                 </svg>
                 <span>
-                  {signingIn
-                    ? 'Connexion en cours…'
-                    : 'Se connecter avec Google'}
+                  {signingIn ? 'Redirection…' : 'Continuer avec Google'}
                 </span>
               </button>
+
+              <div className="my-5 flex items-center gap-3 text-xs text-[#8B7F72]">
+                <span className="h-px flex-1 bg-[#E2D9C8]" />
+                <span>OU</span>
+                <span className="h-px flex-1 bg-[#E2D9C8]" />
+              </div>
+
+              <form onSubmit={handleEmailSubmit} className="space-y-3">
+                {isRegister && (
+                  <label className="block text-sm font-medium text-[#3B2820]">
+                    Nom
+                    <input
+                      autoComplete="name"
+                      required
+                      maxLength={80}
+                      value={displayName}
+                      onChange={(event) => setDisplayName(event.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D4C7B2] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#996C3E] focus:ring-2 focus:ring-[#996C3E]/15"
+                    />
+                  </label>
+                )}
+                <label className="block text-sm font-medium text-[#3B2820]">
+                  Adresse e-mail
+                  <input
+                    autoComplete="email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-[#D4C7B2] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#996C3E] focus:ring-2 focus:ring-[#996C3E]/15"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-[#3B2820]">
+                  Mot de passe
+                  <input
+                    autoComplete={isRegister ? 'new-password' : 'current-password'}
+                    type="password"
+                    required
+                    minLength={isRegister ? 12 : 1}
+                    maxLength={128}
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-[#D4C7B2] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#996C3E] focus:ring-2 focus:ring-[#996C3E]/15"
+                  />
+                  {isRegister && (
+                    <span className="mt-1 block text-xs font-normal text-[#5E544C]">
+                      12 caractères minimum.
+                    </span>
+                  )}
+                </label>
+                <button
+                  type="submit"
+                  disabled={signingIn}
+                  className="w-full min-h-[46px] rounded-xl bg-[#3B2820] px-5 py-3 text-sm font-semibold text-[#FAF6EE] transition-colors hover:bg-[#52382D] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {signingIn
+                    ? 'Connexion en cours…'
+                    : isRegister
+                      ? 'Créer mon compte'
+                      : 'Se connecter par e-mail'}
+                </button>
+              </form>
+
+              <p className="mt-4 text-center text-sm text-[#5E544C]">
+                {isRegister ? 'Déjà un compte ?' : 'Pas encore de compte ?'}{' '}
+                <Link
+                  href={isRegister ? '/login' : '/register'}
+                  className="font-semibold text-[#6D28D9] hover:text-[#5B21B6]"
+                >
+                  {isRegister ? 'Se connecter' : 'Créer un compte'}
+                </Link>
+              </p>
 
               <p className="mt-3 flex items-center gap-2 text-xs text-[#5E544C]">
                 <ShieldCheck className="w-4 h-4 text-[#996C3E] shrink-0" />
@@ -130,7 +239,7 @@ export function LoginScreen() {
 
           <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-[#E2D9C8] bg-[#3B2820] min-h-[260px] lg:min-h-[480px] notebook-shadow">
             <img
-              src="/src/assets/images/devbook_desk_hero_1796742705258.jpg"
+              src={heroImage.src}
               alt="Cahier ouvert en cuir brun foncé aux pages ivoire sur un bureau en lin beige"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"

@@ -1,5 +1,19 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database, ResourceRow } from '../types/database.ts';
+import 'server-only';
+import {
+  and,
+  desc,
+  eq,
+  ilike,
+  or,
+} from 'drizzle-orm';
+import { getDb } from '../db/index.ts';
+import {
+  favorites,
+  notebooks,
+  pages,
+  resources,
+  type ResourceRow,
+} from '../db/schema.ts';
 import type {
   ResourceCreateInput,
   ResourceItem,
@@ -8,332 +22,277 @@ import type {
 import { ServiceError } from './errors.ts';
 import { toResourceItem } from './mappers.ts';
 
-type Client = SupabaseClient<Database>;
+async function findOwnedResource(userId: string, resourceId: string) {
+  const db = getDb();
+  const [row] = await db
+    .select({ resource: resources })
+    .from(resources)
+    .innerJoin(pages, eq(pages.id, resources.pageId))
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .where(and(eq(resources.id, resourceId), eq(notebooks.userId, userId)))
+    .limit(1);
+  if (!row) throw new ServiceError('Ressource introuvable.', 404);
+  return row.resource;
+}
 
-async function isFavorite(
-  client: Client,
-  userId: string,
-  resourceId: string
-): Promise<boolean> {
-  const { data, error } = await client
-    .from('favorites')
-    .select('id')
-    .eq('user_id', userId)
-    .eq('resource_id', resourceId)
-    .maybeSingle();
-  if (error) throw error;
-  return Boolean(data);
+async function addOrigins(
+  rows: Array<{
+    resource: ResourceRow;
+    pageNumber: number;
+    notebookId: string;
+    notebookTitle: string;
+    isFavorite: boolean;
+  }>
+): Promise<ResourceItem[]> {
+  return rows.map(({ resource, isFavorite, ...origin }) =>
+    toResourceItem(resource, isFavorite, origin)
+  );
 }
 
 export async function createResource(
-  client: Client,
+  userId: string,
   pageId: string,
   input: ResourceCreateInput
 ): Promise<ResourceItem> {
-  const { data, error } = await client
-    .from('resources')
-    .insert({
-      page_id: pageId,
+  const db = getDb();
+  const [page] = await db
+    .select({ id: pages.id, notebookId: pages.notebookId })
+    .from(pages)
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
+    .limit(1);
+  if (!page) throw new ServiceError('Feuille introuvable.', 404);
+
+  const [resource] = await db
+    .insert(resources)
+    .values({
+      pageId,
       title: input.title,
       url: input.url,
       description: input.description,
-      image_url: input.imageUrl ?? null,
-      favicon_url: input.faviconUrl ?? null,
+      imageUrl: input.imageUrl ?? null,
+      faviconUrl: input.faviconUrl ?? null,
       category: input.category,
       position: input.position,
     })
-    .select('*')
-    .single();
-  if (error) throw error;
-  return toResourceItem(data);
+    .returning();
+  if (!resource) throw new ServiceError('Impossible de créer la ressource.', 500);
+  await db
+    .update(notebooks)
+    .set({ updatedAt: new Date() })
+    .where(eq(notebooks.id, page.notebookId));
+  return toResourceItem(resource);
 }
 
 export async function getResourcesByPage(
-  client: Client,
-  pageId: string,
-  userId: string
+  userId: string,
+  pageId: string
 ): Promise<ResourceItem[]> {
-  const { data, error } = await client
-    .from('resources')
-    .select('*')
-    .eq('page_id', pageId)
-    .order('position');
-  if (error) throw error;
-  if (!data?.length) {
-    const { data: page, error: pageError } = await client
-      .from('pages')
-      .select('id')
-      .eq('id', pageId)
-      .maybeSingle();
-    if (pageError) throw pageError;
-    if (!page) throw new ServiceError('Feuille introuvable.', 404);
-    return [];
-  }
+  const db = getDb();
+  const pageRows = await db
+    .select({ id: pages.id })
+    .from(pages)
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
+    .limit(1);
+  if (!pageRows.length) throw new ServiceError('Feuille introuvable.', 404);
 
-  const resourceIds = data.map((resource) => resource.id);
-  const { data: favorites, error: favoritesError } = await client
-    .from('favorites')
-    .select('resource_id')
-    .eq('user_id', userId)
-    .in('resource_id', resourceIds);
-  if (favoritesError) throw favoritesError;
-  const favoriteIds = new Set(
-    (favorites ?? []).map((favorite) => favorite.resource_id)
-  );
-  return data.map((resource) =>
-    toResourceItem(resource, favoriteIds.has(resource.id))
+  const rows = await db
+    .select({
+      resource: resources,
+      favoriteResourceId: favorites.resourceId,
+    })
+    .from(resources)
+    .leftJoin(
+      favorites,
+      and(eq(favorites.resourceId, resources.id), eq(favorites.userId, userId))
+    )
+    .where(eq(resources.pageId, pageId))
+    .orderBy(resources.position);
+  return rows.map((row) =>
+    toResourceItem(row.resource, row.favoriteResourceId !== null)
   );
 }
 
 export async function updateResource(
-  client: Client,
   userId: string,
   resourceId: string,
   input: ResourceUpdateInput
 ): Promise<ResourceItem> {
-  const { data, error } = await client
-    .from('resources')
-    .update({
+  const db = getDb();
+  const owned = await findOwnedResource(userId, resourceId);
+  const [resource] = await db
+    .update(resources)
+    .set({
       title: input.title,
       url: input.url,
       description: input.description,
       category: input.category,
       ...(input.position !== undefined && { position: input.position }),
-      ...(input.imageUrl !== undefined && { image_url: input.imageUrl }),
-      ...(input.faviconUrl !== undefined && { favicon_url: input.faviconUrl }),
+      ...(input.imageUrl !== undefined && { imageUrl: input.imageUrl }),
+      ...(input.faviconUrl !== undefined && { faviconUrl: input.faviconUrl }),
+      updatedAt: new Date(),
     })
-    .eq('id', resourceId)
-    .select('*')
-    .maybeSingle();
-  if (error) throw error;
-  if (!data) throw new ServiceError('Ressource introuvable.', 404);
-  return toResourceItem(data, await isFavorite(client, userId, resourceId));
+    .where(eq(resources.id, resourceId))
+    .returning();
+  if (!resource) throw new ServiceError('Ressource introuvable.', 404);
+  const [page] = await db
+    .select({ notebookId: pages.notebookId })
+    .from(pages)
+    .where(eq(pages.id, owned.pageId))
+    .limit(1);
+  if (page) {
+    await db
+      .update(notebooks)
+      .set({ updatedAt: new Date() })
+      .where(eq(notebooks.id, page.notebookId));
+  }
+
+  const [favorite] = await db
+    .select({ id: favorites.id })
+    .from(favorites)
+    .where(and(eq(favorites.userId, userId), eq(favorites.resourceId, resourceId)))
+    .limit(1);
+  return toResourceItem(resource, Boolean(favorite));
 }
 
-export async function deleteResource(
-  client: Client,
-  resourceId: string
-): Promise<string> {
-  const { data, error } = await client
-    .from('resources')
-    .delete()
-    .eq('id', resourceId)
-    .select('id')
-    .maybeSingle();
-  if (error) throw error;
-  if (!data) throw new ServiceError('Ressource introuvable.', 404);
-  return data.id;
-}
-
-async function addOrigin(
-  client: Client,
-  userId: string,
-  resources: ResourceRow[],
-  favoriteIds: Set<string>
-) {
-  if (!resources.length) return [];
-  const pageIds = [...new Set(resources.map((resource) => resource.page_id))];
-  const { data: pages, error: pagesError } = await client
-    .from('pages')
-    .select('id, notebook_id, page_number')
-    .in('id', pageIds);
-  if (pagesError) throw pagesError;
-
-  const notebookIds = [...new Set((pages ?? []).map((page) => page.notebook_id))];
-  const { data: notebooks, error: notebooksError } = notebookIds.length
-    ? await client
-        .from('notebooks')
-        .select('id, title')
-        .eq('user_id', userId)
-        .in('id', notebookIds)
-    : { data: [], error: null };
-  if (notebooksError) throw notebooksError;
-
-  const pagesById = new Map((pages ?? []).map((page) => [page.id, page]));
-  const notebooksById = new Map(
-    (notebooks ?? []).map((notebook) => [notebook.id, notebook])
-  );
-  return resources.map((resource) => {
-    const page = pagesById.get(resource.page_id);
-    const notebook = page && notebooksById.get(page.notebook_id);
-    const origin =
-      page && notebook
-        ? {
-            notebookId: notebook.id,
-            notebookTitle: notebook.title,
-            pageNumber: page.page_number,
-          }
-        : undefined;
-    return toResourceItem(
-      resource,
-      favoriteIds.has(resource.id),
-      origin
-    );
-  });
+export async function deleteResource(userId: string, resourceId: string) {
+  const db = getDb();
+  const owned = await findOwnedResource(userId, resourceId);
+  const [deleted] = await db
+    .delete(resources)
+    .where(eq(resources.id, resourceId))
+    .returning({ id: resources.id });
+  if (!deleted) throw new ServiceError('Ressource introuvable.', 404);
+  const [page] = await db
+    .select({ notebookId: pages.notebookId })
+    .from(pages)
+    .where(eq(pages.id, owned.pageId))
+    .limit(1);
+  if (page) {
+    await db
+      .update(notebooks)
+      .set({ updatedAt: new Date() })
+      .where(eq(notebooks.id, page.notebookId));
+  }
+  return deleted.id;
 }
 
 export async function searchResources(
-  client: Client,
   userId: string,
   query: string,
   category?: string
 ): Promise<ResourceItem[]> {
-  const { data: notebooks, error: notebooksError } = await client
-    .from('notebooks')
-    .select('id')
-    .eq('user_id', userId);
-  if (notebooksError) throw notebooksError;
-  if (!notebooks?.length) return [];
-
-  const { data: pages, error: pagesError } = await client
-    .from('pages')
-    .select('id')
-    .in('notebook_id', notebooks.map((notebook) => notebook.id));
-  if (pagesError) throw pagesError;
-  if (!pages?.length) return [];
-
-  const normalizedQuery = query.trim().replace(/[%_\\]/g, '\\$&');
-  const searchFields = normalizedQuery
-    ? (['title', 'category', 'url', 'description'] as const)
-    : ([undefined] as const);
-  const resourceResults = await Promise.all(
-    searchFields.map(async (field) => {
-      let filteredQuery = client
-        .from('resources')
-        .select('*')
-        .in('page_id', pages.map((page) => page.id));
-      if (category && category !== 'Toutes') {
-        filteredQuery = filteredQuery.eq('category', category);
-      }
-      if (field) {
-        filteredQuery = filteredQuery.ilike(field, `%${normalizedQuery}%`);
-      }
-      const { data, error } = await filteredQuery
-        .order('updated_at', { ascending: false })
-        .limit(60);
-      if (error) throw error;
-      return data ?? [];
-    })
-  );
-  const matchedResources = [
-    ...new Map(
-      resourceResults
-        .flat()
-        .map((resource) => [resource.id, resource] as const)
-    ).values(),
-  ]
-    .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
-    .slice(0, 60);
-  const resourceIds = matchedResources.map((resource) => resource.id);
-  const { data: favorites, error: favoritesError } = resourceIds.length
-    ? await client
-        .from('favorites')
-        .select('resource_id')
-        .eq('user_id', userId)
-        .in('resource_id', resourceIds)
-    : { data: [], error: null };
-  if (favoritesError) throw favoritesError;
-
-  return addOrigin(
-    client,
-    userId,
-    matchedResources,
-    new Set((favorites ?? []).map((favorite) => favorite.resource_id))
-  );
-}
-
-export async function getFavorites(
-  client: Client,
-  userId: string
-): Promise<ResourceItem[]> {
-  const { data: favorites, error: favoritesError } = await client
-    .from('favorites')
-    .select('resource_id')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
-  if (favoritesError) throw favoritesError;
-  if (!favorites?.length) return [];
-
-  const resourceIds = favorites.map((favorite) => favorite.resource_id);
-  const { data: resources, error: resourcesError } = await client
-    .from('resources')
-    .select('*')
-    .in('id', resourceIds);
-  if (resourcesError) throw resourcesError;
-
-  const orderedResources = new Map(
-    (resources ?? []).map((resource) => [resource.id, resource])
-  );
-  return addOrigin(
-    client,
-    userId,
-    resourceIds
-      .map((id) => orderedResources.get(id))
-      .filter((resource): resource is ResourceRow => resource !== undefined),
-    new Set(resourceIds)
-  );
-}
-
-export async function addFavorite(
-  client: Client,
-  userId: string,
-  resourceId: string
-): Promise<void> {
-  const { data: resource, error: resourceError } = await client
-    .from('resources')
-    .select('id')
-    .eq('id', resourceId)
-    .maybeSingle();
-  if (resourceError) throw resourceError;
-  if (!resource) throw new ServiceError('Ressource introuvable.', 404);
-
-  const { error } = await client.from('favorites').upsert(
-    { user_id: userId, resource_id: resourceId },
-    { onConflict: 'user_id,resource_id', ignoreDuplicates: true }
-  );
-  if (error) throw error;
-}
-
-export async function removeFavorite(
-  client: Client,
-  userId: string,
-  resourceId: string
-): Promise<void> {
-  const { data: resource, error: resourceError } = await client
-    .from('resources')
-    .select('id')
-    .eq('id', resourceId)
-    .maybeSingle();
-  if (resourceError) throw resourceError;
-  if (!resource) throw new ServiceError('Ressource introuvable.', 404);
-
-  const { error } = await client
-    .from('favorites')
-    .delete()
-    .eq('user_id', userId)
-    .eq('resource_id', resourceId);
-  if (error) throw error;
-}
-
-export async function toggleFavorite(
-  client: Client,
-  userId: string,
-  resourceId: string
-): Promise<boolean> {
-  const { data: resource, error: resourceError } = await client
-    .from('resources')
-    .select('id')
-    .eq('id', resourceId)
-    .maybeSingle();
-  if (resourceError) throw resourceError;
-  if (!resource) throw new ServiceError('Ressource introuvable.', 404);
-
-  const favorite = await isFavorite(client, userId, resourceId);
-  if (favorite) {
-    await removeFavorite(client, userId, resourceId);
-    return false;
+  const db = getDb();
+  const escaped = query.trim().replace(/[\\%_]/g, '\\$&');
+  const filters = [eq(notebooks.userId, userId)];
+  if (category && category !== 'Toutes') {
+    filters.push(eq(resources.category, category));
+  }
+  if (escaped) {
+    const pattern = `%${escaped}%`;
+    filters.push(
+      or(
+        ilike(resources.title, pattern),
+        ilike(resources.category, pattern),
+        ilike(resources.url, pattern),
+        ilike(resources.description, pattern)
+      )!
+    );
   }
 
-  await addFavorite(client, userId, resourceId);
-  return true;
+  const rows = await db
+    .select({
+      resource: resources,
+      pageNumber: pages.pageNumber,
+      notebookId: notebooks.id,
+      notebookTitle: notebooks.title,
+      favoriteResourceId: favorites.resourceId,
+    })
+    .from(resources)
+    .innerJoin(pages, eq(pages.id, resources.pageId))
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .leftJoin(
+      favorites,
+      and(eq(favorites.resourceId, resources.id), eq(favorites.userId, userId))
+    )
+    .where(and(...filters))
+    .orderBy(desc(resources.updatedAt))
+    .limit(60);
+
+  return addOrigins(
+    rows.map((row) => ({
+      ...row,
+      isFavorite: row.favoriteResourceId !== null,
+    }))
+  );
+}
+
+export async function getFavorites(userId: string): Promise<ResourceItem[]> {
+  const db = getDb();
+  const rows = await db
+    .select({
+      resource: resources,
+      pageNumber: pages.pageNumber,
+      notebookId: notebooks.id,
+      notebookTitle: notebooks.title,
+    })
+    .from(favorites)
+    .innerJoin(resources, eq(resources.id, favorites.resourceId))
+    .innerJoin(pages, eq(pages.id, resources.pageId))
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .where(eq(favorites.userId, userId))
+    .orderBy(desc(favorites.createdAt));
+  return addOrigins(
+    rows.map((row) => ({ ...row, isFavorite: true }))
+  );
+}
+
+export async function addFavorite(userId: string, resourceId: string) {
+  const db = getDb();
+  await findOwnedResource(userId, resourceId);
+  await db
+    .insert(favorites)
+    .values({ userId, resourceId })
+    .onConflictDoNothing({
+      target: [favorites.userId, favorites.resourceId],
+    });
+}
+
+export async function removeFavorite(userId: string, resourceId: string) {
+  const db = getDb();
+  await findOwnedResource(userId, resourceId);
+  await db
+    .delete(favorites)
+    .where(
+      and(eq(favorites.userId, userId), eq(favorites.resourceId, resourceId))
+    );
+}
+
+export async function toggleFavorite(userId: string, resourceId: string) {
+  const db = getDb();
+  await findOwnedResource(userId, resourceId);
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: favorites.id })
+      .from(favorites)
+      .where(
+        and(eq(favorites.userId, userId), eq(favorites.resourceId, resourceId))
+      )
+      .for('update')
+      .limit(1);
+
+    if (existing) {
+      await tx.delete(favorites).where(eq(favorites.id, existing.id));
+      return false;
+    }
+
+    await tx
+      .insert(favorites)
+      .values({ userId, resourceId })
+      .onConflictDoNothing({
+        target: [favorites.userId, favorites.resourceId],
+      });
+    return true;
+  });
 }

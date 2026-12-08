@@ -7,16 +7,11 @@ import type {
   UrlMetadataPreview,
 } from '../types/devbook.ts';
 
-type TokenGetter = () => Promise<string>;
-
 async function apiFetch<T>(
   path: string,
-  getToken: TokenGetter,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = await getToken();
   const headers = new Headers(options.headers);
-  headers.set('Authorization', `Bearer ${token}`);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -24,7 +19,9 @@ async function apiFetch<T>(
   const response = await fetch(`/api${path}`, {
     ...options,
     headers,
+    credentials: 'same-origin',
   });
+  if (response.status === 204) return undefined as T;
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -38,57 +35,51 @@ async function apiFetch<T>(
 }
 
 export const devbookApi = {
-  listNotebooks: (getToken: TokenGetter) =>
-    apiFetch<NotebookSummary[]>('/notebooks', getToken),
+  listNotebooks: () => apiFetch<NotebookSummary[]>('/notebooks'),
 
-  createNotebook: (
-    getToken: TokenGetter,
-    payload: { title: string; description: string }
-  ) =>
-    apiFetch<NotebookSummary>('/notebooks', getToken, {
+  createNotebook: (payload: { title: string; description: string }) =>
+    apiFetch<NotebookSummary>('/notebooks', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  getNotebook: (getToken: TokenGetter, notebookId: string) =>
-    apiFetch<NotebookDetail>(`/notebooks/${notebookId}`, getToken),
+  getNotebook: (notebookId: string) =>
+    apiFetch<NotebookDetail>(`/notebooks/${notebookId}`),
 
   updateNotebook: (
-    getToken: TokenGetter,
     notebookId: string,
     payload: { title: string; description: string }
   ) =>
-    apiFetch<NotebookSummary>(`/notebooks/${notebookId}`, getToken, {
+    apiFetch<NotebookSummary>(`/notebooks/${notebookId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 
-  deleteNotebook: (getToken: TokenGetter, notebookId: string) =>
-    apiFetch<{ deletedId: string }>(`/notebooks/${notebookId}`, getToken, {
+  deleteNotebook: (notebookId: string) =>
+    apiFetch<{ deletedId: string }>(`/notebooks/${notebookId}`, {
       method: 'DELETE',
     }),
 
-  createPage: (getToken: TokenGetter, notebookId: string) =>
-    apiFetch<PageDetail>(`/notebooks/${notebookId}/pages`, getToken, {
+  createPage: (notebookId: string) =>
+    apiFetch<PageDetail>(`/notebooks/${notebookId}/pages`, {
       method: 'POST',
     }),
 
-  getPagesByNotebook: (getToken: TokenGetter, notebookId: string) =>
-    apiFetch<PageDetail[]>(`/notebooks/${notebookId}/pages`, getToken),
+  getPagesByNotebook: (notebookId: string) =>
+    apiFetch<PageDetail[]>(`/notebooks/${notebookId}/pages`),
 
-  getPageById: (getToken: TokenGetter, pageId: string) =>
-    apiFetch<PageDetail>(`/pages/${pageId}`, getToken),
+  getPageById: (pageId: string) =>
+    apiFetch<PageDetail>(`/pages/${pageId}`),
 
-  getResourcesByPage: (getToken: TokenGetter, pageId: string) =>
-    apiFetch<ResourceItem[]>(`/pages/${pageId}/resources`, getToken),
+  getResourcesByPage: (pageId: string) =>
+    apiFetch<ResourceItem[]>(`/pages/${pageId}/resources`),
 
-  deletePage: (getToken: TokenGetter, pageId: string) =>
-    apiFetch<{ deletedId: string }>(`/pages/${pageId}`, getToken, {
+  deletePage: (pageId: string) =>
+    apiFetch<{ deletedId: string }>(`/pages/${pageId}`, {
       method: 'DELETE',
     }),
 
   createResource: (
-    getToken: TokenGetter,
     pageId: string,
     payload: {
       title: string;
@@ -100,13 +91,12 @@ export const devbookApi = {
       faviconUrl: string | null;
     }
   ) =>
-    apiFetch<ResourceItem>(`/pages/${pageId}/resources`, getToken, {
+    apiFetch<ResourceItem>(`/pages/${pageId}/resources`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   updateResource: (
-    getToken: TokenGetter,
     resourceId: string,
     payload: {
       title: string;
@@ -118,54 +108,42 @@ export const devbookApi = {
       faviconUrl?: string | null;
     }
   ) =>
-    apiFetch<ResourceItem>(`/resources/${resourceId}`, getToken, {
+    apiFetch<ResourceItem>(`/resources/${resourceId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 
-  deleteResource: (getToken: TokenGetter, resourceId: string) =>
-    apiFetch<{ deletedId: string }>(`/resources/${resourceId}`, getToken, {
+  deleteResource: (resourceId: string) =>
+    apiFetch<{ deletedId: string }>(`/resources/${resourceId}`, {
       method: 'DELETE',
     }),
 
-  toggleFavorite: (getToken: TokenGetter, resourceId: string) =>
-    apiFetch<{ isFavorite: boolean }>(
-      `/resources/${resourceId}/favorite`,
-      getToken,
-      { method: 'POST' }
-    ),
+  toggleFavorite: (resourceId: string) =>
+    apiFetch<{ isFavorite: boolean }>(`/resources/${resourceId}/favorite`, {
+      method: 'POST',
+    }),
 
-  addFavorite: (getToken: TokenGetter, resourceId: string) =>
-    apiFetch<void>('/favorites', getToken, {
+  addFavorite: (resourceId: string) =>
+    apiFetch<void>('/favorites', {
       method: 'POST',
       body: JSON.stringify({ resourceId }),
     }),
 
-  removeFavorite: (getToken: TokenGetter, resourceId: string) =>
-    apiFetch<void>(`/favorites/${resourceId}`, getToken, {
-      method: 'DELETE',
-    }),
+  removeFavorite: (resourceId: string) =>
+    apiFetch<void>(`/favorites/${resourceId}`, { method: 'DELETE' }),
 
-  listFavorites: (getToken: TokenGetter) =>
-    apiFetch<ResourceItem[]>('/favorites', getToken),
+  listFavorites: () => apiFetch<ResourceItem[]>('/favorites'),
 
-  searchResources: (
-    getToken: TokenGetter,
-    query: string,
-    category?: string
-  ) => {
+  searchResources: (query: string, category?: string) => {
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (category && category !== 'Toutes') params.set('category', category);
     const qs = params.toString();
-    return apiFetch<ResourceItem[]>(
-      `/search${qs ? `?${qs}` : ''}`,
-      getToken
-    );
+    return apiFetch<ResourceItem[]>(`/search${qs ? `?${qs}` : ''}`);
   },
 
-  fetchMetadata: (getToken: TokenGetter, url: string) =>
-    apiFetch<UrlMetadataPreview>('/metadata', getToken, {
+  fetchMetadata: (url: string) =>
+    apiFetch<UrlMetadataPreview>('/metadata', {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),

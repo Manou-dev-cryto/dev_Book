@@ -1,103 +1,123 @@
 # DevBook
 
-DevBook centralise les cahiers, feuilles et ressources de développement. Le client React/Vite appelle une API REST Express. Supabase Auth fournit les sessions et Supabase PostgreSQL stocke les données privées sous RLS.
+DevBook est une application Next.js App Router pour organiser cahiers, feuilles et ressources de développement. Neon PostgreSQL stocke les données, Drizzle ORM gère le schéma et Auth.js fournit des sessions persistées en base. La connexion Google et l’inscription/connexion par e-mail utilisent des cookies HTTP-only.
 
-## Stack et installation
+## Prérequis et lancement
 
-- React, TypeScript, Vite et Express.
-- Supabase Auth, PostgreSQL, `@supabase/supabase-js`.
-- Zod pour valider chaque entrée API.
-
-Prérequis : Node.js 22+, Bun et un projet Supabase. Installer les dépendances et configurer l’environnement :
+- Node.js 20.9+ et Bun.
+- Un projet Neon PostgreSQL.
+- Un client OAuth Google pour activer la connexion Google.
 
 ```bash
 bun install --frozen-lockfile
 cp .env.example .env
-# Remplacer les valeurs Supabase dans .env
+# Renseigner les variables sans les publier ni les versionner.
 bun run dev
 ```
 
-Le serveur local écoute sur `http://localhost:3000`.
+Le serveur de développement Next.js écoute sur `http://localhost:3000`.
 
-## Configuration Supabase
+## Neon et migrations
 
-1. Créer un projet Supabase et renseigner `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY` dans `.env`. Les deux clés anon/publishable sont publiques; **ne jamais mettre une service-role key dans le client ou dans `.env`**.
-2. Dans Supabase **Authentication → Providers**, activer Google et configurer les identifiants OAuth Google. Ajouter `http://localhost:3000` ainsi que l’URL de production à la liste des redirections autorisées.
-3. Installer la Supabase CLI et Docker pour lancer l’environnement local, puis appliquer les migrations :
+1. Créer un projet Neon et copier sa chaîne de connexion PostgreSQL (de préférence la connexion pooled) dans `DATABASE_URL`.
+2. Générer une migration après une modification de `src/db/schema.ts` :
 
    ```bash
-   supabase start
-   supabase status
-   supabase db reset
-   supabase test db
+   bun run db:generate
    ```
 
-   `supabase db reset` applique `supabase/migrations/` et `supabase test db` exécute les tests pgTAP sous `supabase/tests/`.
-4. Pour une base Supabase hébergée, lier le projet avec `supabase link` puis appliquer les migrations avec `supabase db push`.
+3. Vérifier les fichiers de migration et le schéma avant toute application.
+4. Appliquer les migrations sur la base de développement :
 
-L’inscription Google crée le profil automatiquement via un trigger sur `auth.users`. L’inscription et la connexion e-mail/mot de passe sont également exposées par `signUpWithEmail` et `signInWithEmail` (et par `signUp`/`loginWithEmail` dans `AuthContext`). Les sessions persistées et renouvelées sont gérées par Supabase Auth. Le middleware Express vérifie chaque jeton d’accès avant d’appeler les services.
+   ```bash
+   bun run db:migrate
+   bun run db:check
+   bun run db:verify
+   ```
 
-## Modèle de données et sécurité
+`bun run db:check` vérifie la cohérence des migrations; `bun run db:verify` vérifie tables et index présents dans Neon. `bun run db:push` synchronise directement le schéma et convient uniquement à une base de développement jetable. Ne l’exécute pas contre une base de production. Avant tout déploiement, sauvegarder la base cible, examiner le SQL généré et appliquer les migrations avec une validation explicite.
 
-La migration initiale crée :
+`DATABASE_URL` est utilisée exclusivement dans le code serveur (`src/db/`) et ne doit jamais être préfixée par `NEXT_PUBLIC_`.
 
-- `profiles(id)` lié à `auth.users(id)`.
-- `notebooks(user_id)` appartenant à un profil.
-- `pages(notebook_id, page_number)` avec numérotation unique et positive par cahier.
-- `resources(page_id, position)` avec position unique par feuille et contrainte `1..6`.
-- `favorites(user_id, resource_id)` avec unicité par utilisateur et ressource.
+## Auth.js et Google OAuth
 
-Les clés étrangères suppriment en cascade les descendants d’un profil, cahier, feuille ou ressource. RLS est activée sur chaque table. Les politiques limitent l’accès au propriétaire authentifié et les créations/suppressions de feuilles passent par des fonctions SQL transactionnelles qui vérifient `auth.uid()`, verrouillent le cahier et conservent au moins une feuille. Les contraintes PostgreSQL, et non le seul contrôle applicatif, empêchent les emplacements dupliqués ou une septième ressource même avec des requêtes simultanées.
+Variables serveur requises :
 
-Les services ne reçoivent jamais un propriétaire du navigateur : l’ID utilisateur vient du jeton validé par le middleware. La clé anon est utilisée avec le jeton de l’utilisateur afin que PostgreSQL applique RLS; aucune clé service-role n’est utilisée.
+```dotenv
+AUTH_SECRET=
+AUTH_GOOGLE_ID=
+AUTH_GOOGLE_SECRET=
+AUTH_URL=http://localhost:3000
+DATABASE_URL=
+```
 
-## Services backend
+Générer un secret aléatoire avec `openssl rand -base64 32`. En production, définir `AUTH_URL` sur l’origine HTTPS réelle. Enregistrer chaque secret dans le gestionnaire de secrets de l’environnement d’hébergement, jamais dans Git ou une variable `NEXT_PUBLIC_*`.
 
-Les fonctions métier sont dans `src/services/`; elles reçoivent un client Supabase lié au jeton authentifié. `userId`, lorsqu’il est nécessaire pour filtrer ou écrire, provient exclusivement de `req.user.id`.
+### Créer les identifiants Google
 
-| Fonction | Paramètres | Résultat |
-| --- | --- | --- |
-| `createNotebook(client, input)` | `NotebookInput` validé par Zod | Cahier créé avec sa première feuille |
-| `getNotebooks(client, userId)` | ID utilisateur authentifié | `NotebookSummary[]` |
-| `getNotebookById(client, userId, notebookId)` | IDs UUID | Cahier avec feuilles, ressources et favoris |
-| `updateNotebook(client, userId, notebookId, input)` | ID + champs validés | Cahier modifié |
-| `deleteNotebook(client, userId, notebookId)` | ID cahier | ID supprimé |
-| `createPage(client, notebookId)` | ID cahier | Feuille suivante, créée transactionnellement |
-| `getPagesByNotebook(client, notebookId, userId)` | IDs cahier/utilisateur authentifié | Feuilles et ressources dans l’ordre |
-| `getPageById(client, userId, pageId)` | IDs utilisateur/feuille | Feuille, ressources et état favori |
-| `deletePage(client, pageId)` | ID feuille | `deleted`, `last_page` ou `not_found` |
-| `createResource(client, pageId, input)` | ID feuille + données Zod | Ressource créée |
-| `getResourcesByPage(client, pageId, userId)` | IDs feuille/utilisateur | Ressources et état favori |
-| `updateResource(client, userId, resourceId, input)` | IDs + données Zod | Ressource modifiée |
-| `deleteResource(client, resourceId)` | ID ressource | ID supprimé |
-| `addFavorite(client, userId, resourceId)` | IDs authentifiés | Favori ajouté de manière idempotente |
-| `removeFavorite(client, userId, resourceId)` | IDs authentifiés | Favori supprimé |
-| `getFavorites(client, userId)` | ID utilisateur authentifié | Favoris avec leur origine |
+1. Ouvrir Google Cloud Console et créer ou sélectionner un projet.
+2. Configurer l’écran de consentement OAuth (branding/écran de consentement) : nom de l’application, e-mail d’assistance et coordonnées de contact.
+3. Choisir le type d’audience adapté. En mode test, ajouter les comptes Google autorisés comme utilisateurs de test.
+4. Renseigner le domaine de production dans les domaines autorisés lorsque Google le demande. Pour un domaine de production, publier les pages d’accueil et de confidentialité requises.
+5. Dans **API et services → Identifiants**, créer un **ID client OAuth** de type **Application Web**.
+6. Ajouter les URI de redirection autorisées :
+   - Développement : `http://localhost:3000/api/auth/callback/google`
+   - Production : `https://<domaine-réel-de-DevBook>/api/auth/callback/google`
+7. Copier le Client ID dans `AUTH_GOOGLE_ID` et le Client Secret dans `AUTH_GOOGLE_SECRET`. Ne pas les mettre dans le navigateur.
 
-Les identifiants exposés par l’API sont des chaînes UUID. Les réponses JSON conservent le camelCase déjà consommé par l’interface (par exemple `pageId`, `imageUrl`); les colonnes PostgreSQL restent en snake_case. Les erreurs de validation renvoient `400`, de session `401`, d’objet absent/non accessible `404` et de conflit d’emplacement `409`.
+Le bouton « Continuer avec Google » utilise Auth.js, redirige vers `/dashboard` après succès et ne permet que des retours sur l’origine de l’application. Les sessions OAuth sont stockées dans la table `sessions`; les utilisateurs et comptes Google sont conservés dans `users` et `accounts`. Auth.js ne lie pas automatiquement un compte Google à un compte e-mail/mot de passe existant sur la seule base de l’adresse e-mail.
 
-### Routes REST
+Les pages `/dashboard`, `/notebooks`, `/notebooks/[id]` et `/favorites` vérifient la session côté serveur. Les services tirent toujours l’identifiant propriétaire de cette session et contrôlent l’appartenance avant modification/suppression.
 
-- `GET/POST /api/notebooks`, `GET/PATCH/DELETE /api/notebooks/:id`
-- `GET/POST /api/notebooks/:id/pages`, `GET/DELETE /api/pages/:pageId`
-- `GET/POST /api/pages/:pageId/resources`, `PATCH/DELETE /api/resources/:id`
-- `POST /api/favorites`, `DELETE /api/favorites/:resourceId`, `GET /api/favorites`
-- `POST /api/resources/:id/favorite` (compatibilité UI : bascule du favori)
-- `GET /api/search?q=...&category=...`, `POST /api/metadata`
+L’inscription e-mail existante est conservée. Les mots de passe sont hachés avec scrypt et jamais stockés en clair; les sessions utilisent les mêmes cookies HTTP-only/SameSite que l’application et sont persistées en base.
+Les tentatives d’inscription/connexion par adresse sont limitées en base à huit par fenêtre de quinze minutes.
 
-Toutes les routes API exigent `Authorization: Bearer <access_token>`. Les types partagés sont dans `src/types/devbook.ts` et `src/types/database.ts`.
+## Modèle de données
 
-## Aperçus de liens
+- Auth.js : `users`, `accounts`, `sessions`, `verification_tokens`.
+- DevBook : `notebooks`, `pages`, `resources`, `favorites`.
+- Les suppressions de l’utilisateur, du cahier, de la feuille ou de la ressource suppriment leurs données descendantes en cascade.
+- Les feuilles ont un numéro unique par cahier.
+- Les ressources ont une position unique comprise entre 1 et 6 par feuille. Les contraintes PostgreSQL empêchent une septième ressource et les collisions concurrentes.
+- Les favoris sont uniques par couple utilisateur/ressource.
 
-`src/server/ssrf.ts` récupère les métadonnées Open Graph/Twitter, le titre HTML et le favicon. La récupération est limitée à HTTP(S), résout et épingle chaque adresse IP publique avant la connexion, revalide chaque redirection, applique un délai d’attente et limite le HTML à 1 Mio. Si l’aperçu échoue, l’API renvoie un résultat manuel de secours; l’utilisateur peut toujours saisir les champs lui-même.
+Les migrations Drizzle se trouvent dans `src/db/migrations/`.
 
-## Vérifications
+## Données d’une ancienne base
+
+La migration du code n’a pas été exécutée sur une base distante. Le script `scripts/migrate-supabase-data.ts` importe les tables DevBook et les profils/identités Google depuis le schéma Supabase de ce dépôt; il préserve les UUID utilisateurs et ressources, refuse toute cible Neon déjà peuplée, et démarre en simulation sans écrire.
+
+1. Faire une sauvegarde vérifiée de Supabase et arrêter temporairement les écritures avant l’export.
+2. Créer une base Neon de test et appliquer les migrations Drizzle.
+3. Fournir les URL de connexion uniquement pour la commande, sans les sauvegarder dans Git ou le frontend, puis lancer la simulation :
+
+   ```bash
+   SOURCE_DATABASE_URL='<URL PostgreSQL source Supabase>' \
+   DATABASE_URL='<URL PostgreSQL cible Neon de test>' \
+   bun run db:import-supabase
+   ```
+
+4. Vérifier les comptes et les nombres de lignes source annoncés, puis seulement si la cible de test est correcte relancer avec `--apply` et le marqueur d’accord :
+
+   ```bash
+   SOURCE_DATABASE_URL='<URL PostgreSQL source Supabase>' \
+   DATABASE_URL='<URL PostgreSQL cible Neon de test>' \
+   CONFIRM_DATA_IMPORT=devbook-supabase-to-neon \
+   bun run db:import-supabase --apply
+   ```
+
+Le script lit la source dans une transaction cohérente en lecture seule et copie les enregistrements dans une transaction Neon unique. Les mots de passe Supabase bcrypt sont temporairement acceptés et convertis en scrypt après une connexion réussie. Les sessions ne sont pas importées. Ce script ne couvre pas une exportation Firebase/Cloud SQL antérieure au Supabase; ces sources exigent un export et une correspondance distincts. Aucune base distante n’a été modifiée pendant cette tâche.
+
+Les sessions Firebase/Supabase ne sont pas transférables. Les identités Google présentes dans `auth.identities` sont reprises avec leur sujet fournisseur (`sub`); les comptes OAuth doivent être confirmés après import. Ne pas relier automatiquement d’autres comptes sur la seule base d’un e-mail. Conserver une copie des anciennes sources et l’export jusqu’à validation de l’import.
+
+## Vérifications et déploiement
 
 ```bash
 bun run lint
 bun test
 bun run build
-supabase test db
+bun run db:check
+bun run db:verify
 ```
 
-Les tests Supabase nécessitent la CLI et Docker. Les migrations remplacent le backend Firebase/Cloud SQL pour les nouvelles installations; elles **ne migrent pas** les comptes ni les données déjà présentes dans l’ancien Firebase/Cloud SQL.
+Pour déployer, configurer `DATABASE_URL`, `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` et `AUTH_URL` dans les secrets de la plateforme, enregistrer l’URI OAuth de production dans Google Cloud, puis appliquer les migrations Drizzle après sauvegarde et revue. La connexion Neon est serveur uniquement; aucun identifiant OAuth secret n’est exposé au navigateur.

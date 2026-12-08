@@ -1,127 +1,163 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database, ResourceRow } from '../types/database.ts';
+import 'server-only';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { getDb } from '../db/index.ts';
+import { favorites, notebooks, pages, resources } from '../db/schema.ts';
 import { ServiceError } from './errors.ts';
 import { toPageDetail, toResourceItem } from './mappers.ts';
-import type { ResourceItem } from '../types/devbook.ts';
 
-type Client = SupabaseClient<Database>;
+export async function createPage(userId: string, notebookId: string) {
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const [notebook] = await tx
+      .select({ id: notebooks.id })
+      .from(notebooks)
+      .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, userId)))
+      .for('update')
+      .limit(1);
+    if (!notebook) throw new ServiceError('Cahier introuvable.', 404);
 
-async function toResourceItems(
-  client: Client,
-  userId: string,
-  resourceRows: ResourceRow[]
-): Promise<ResourceItem[]> {
-  const resourceIds = resourceRows.map((resource) => resource.id);
-  const { data: favorites, error } = resourceIds.length
-    ? await client
-        .from('favorites')
-        .select('resource_id')
-        .eq('user_id', userId)
-        .in('resource_id', resourceIds)
-    : { data: [], error: null };
-  if (error) throw error;
-  const favoriteIds = new Set(
-    (favorites ?? []).map((favorite) => favorite.resource_id)
-  );
-  return resourceRows.map((resource) =>
-    toResourceItem(resource, favoriteIds.has(resource.id))
-  );
-}
-
-export async function createPage(
-  client: Client,
-  notebookId: string
-) {
-  const { data, error } = await client.rpc('create_page', {
-    p_notebook_id: notebookId,
+    const [maximum] = await tx
+      .select({ pageNumber: sql<number>`coalesce(max(${pages.pageNumber}), 0)` })
+      .from(pages)
+      .where(eq(pages.notebookId, notebookId));
+    const [page] = await tx
+      .insert(pages)
+      .values({
+        notebookId,
+        pageNumber: Number(maximum?.pageNumber ?? 0) + 1,
+      })
+      .returning();
+    if (!page) throw new ServiceError('Impossible de créer la feuille.', 500);
+    await tx
+      .update(notebooks)
+      .set({ updatedAt: new Date() })
+      .where(eq(notebooks.id, notebookId));
+    return toPageDetail(page);
   });
-  if (error) throw error;
-  const page = data?.[0];
-  if (!page) throw new ServiceError('Cahier introuvable.', 404);
-  return toPageDetail(page);
 }
 
 export async function getPagesByNotebook(
-  client: Client,
-  notebookId: string,
-  userId: string
+  userId: string,
+  notebookId: string
 ) {
-  const { data: pages, error: pagesError } = await client
-    .from('pages')
-    .select('*')
-    .eq('notebook_id', notebookId)
-    .order('page_number');
-  if (pagesError) throw pagesError;
-  const pageIds = (pages ?? []).map((page) => page.id);
-  const { data: resources, error: resourcesError } = pageIds.length
-    ? await client
-        .from('resources')
-        .select('*')
-        .in('page_id', pageIds)
-        .order('position')
-    : { data: [], error: null };
-  if (resourcesError) throw resourcesError;
+  const db = getDb();
+  const owned = await db
+    .select({ id: notebooks.id })
+    .from(notebooks)
+    .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, userId)))
+    .limit(1);
+  if (!owned.length) throw new ServiceError('Cahier introuvable.', 404);
 
-  const resourcesByPage = new Map<string, typeof resources>();
-  for (const resource of resources ?? []) {
-    const pageResources = resourcesByPage.get(resource.page_id) ?? [];
-    pageResources.push(resource);
-    resourcesByPage.set(resource.page_id, pageResources);
+  const pageRows = await db
+    .select()
+    .from(pages)
+    .where(eq(pages.notebookId, notebookId))
+    .orderBy(pages.pageNumber);
+  if (!pageRows.length) return [];
+
+  const resourceRows = await db
+    .select({
+      resource: resources,
+      favoriteResourceId: favorites.resourceId,
+    })
+    .from(resources)
+    .leftJoin(
+      favorites,
+      and(eq(favorites.resourceId, resources.id), eq(favorites.userId, userId))
+    )
+    .where(inArray(resources.pageId, pageRows.map((page) => page.id)))
+    .orderBy(resources.position);
+
+  const resourcesByPage = new Map<string, ReturnType<typeof toResourceItem>[]>();
+  for (const row of resourceRows) {
+    const list = resourcesByPage.get(row.resource.pageId) ?? [];
+    list.push(toResourceItem(row.resource, row.favoriteResourceId !== null));
+    resourcesByPage.set(row.resource.pageId, list);
   }
-  const resourceIds = await toResourceItems(client, userId, resources ?? []);
-  const resourceItemsById = new Map(
-    resourceIds.map((resource) => [resource.id, resource])
+  return pageRows.map((page) =>
+    toPageDetail(page, resourcesByPage.get(page.id) ?? [])
   );
-  return (pages ?? []).map((page) =>
-    toPageDetail(
-      page,
-      (resourcesByPage.get(page.id) ?? []).flatMap((resource) => {
-        const item = resourceItemsById.get(resource.id);
-        return item ? [item] : [];
-      })
+}
+
+export async function getPageById(userId: string, pageId: string) {
+  const db = getDb();
+  const rows = await db
+    .select({ page: pages })
+    .from(pages)
+    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+    .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
+    .limit(1);
+  const page = rows[0]?.page;
+  if (!page) throw new ServiceError('Feuille introuvable.', 404);
+
+  const resourceRows = await db
+    .select({
+      resource: resources,
+      favoriteResourceId: favorites.resourceId,
+    })
+    .from(resources)
+    .leftJoin(
+      favorites,
+      and(eq(favorites.resourceId, resources.id), eq(favorites.userId, userId))
+    )
+    .where(eq(resources.pageId, pageId))
+    .orderBy(resources.position);
+
+  return toPageDetail(
+    page,
+    resourceRows.map((row) =>
+      toResourceItem(row.resource, row.favoriteResourceId !== null)
     )
   );
 }
 
-export async function getPageById(
-  client: Client,
-  userId: string,
-  pageId: string
-) {
-  const { data: page, error: pageError } = await client
-    .from('pages')
-    .select('*')
-    .eq('id', pageId)
-    .maybeSingle();
-  if (pageError) throw pageError;
-  if (!page) throw new ServiceError('Feuille introuvable.', 404);
+export async function deletePage(userId: string, pageId: string) {
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const [ownedPage] = await tx
+      .select({ pageId: pages.id, notebookId: notebooks.id })
+      .from(pages)
+      .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+      .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
+      .for('update')
+      .limit(1);
+    if (!ownedPage) return 'not_found' as const;
 
-  const { data: resources, error: resourcesError } = await client
-    .from('resources')
-    .select('*')
-    .eq('page_id', pageId)
-    .order('position');
-  if (resourcesError) throw resourcesError;
-  return toPageDetail(
-    page,
-    await toResourceItems(client, userId, resources ?? [])
-  );
-}
+    const allPages = await tx
+      .select({ id: pages.id, pageNumber: pages.pageNumber })
+      .from(pages)
+      .where(eq(pages.notebookId, ownedPage.notebookId))
+      .orderBy(pages.pageNumber);
+    if (allPages.length <= 1) return 'last_page' as const;
 
-export async function deletePage(
-  client: Client,
-  pageId: string
-): Promise<'deleted' | 'last_page' | 'not_found'> {
-  const { data, error } = await client.rpc('delete_page', {
-    p_page_id: pageId,
+    await tx.delete(pages).where(eq(pages.id, pageId));
+    const remaining = allPages.filter((page) => page.id !== pageId);
+    const removedPageNumber =
+      allPages.find((page) => page.id === pageId)?.pageNumber ?? 0;
+    const laterIds = remaining
+      .filter((page) => page.pageNumber > removedPageNumber)
+      .map((page) => page.id);
+    if (laterIds.length) {
+      const offset =
+        Math.max(...allPages.map((page) => page.pageNumber)) + 1;
+      await tx
+        .update(pages)
+        .set({ pageNumber: sql`${pages.pageNumber} + ${offset}` })
+        .where(inArray(pages.id, laterIds));
+    }
+    for (const [index, page] of remaining.entries()) {
+      const expected = index + 1;
+      if (page.pageNumber !== expected) {
+        await tx
+          .update(pages)
+          .set({ pageNumber: expected })
+          .where(eq(pages.id, page.id));
+      }
+    }
+    await tx
+      .update(notebooks)
+      .set({ updatedAt: new Date() })
+      .where(eq(notebooks.id, ownedPage.notebookId));
+    return 'deleted' as const;
   });
-  if (error) throw error;
-  if (
-    data !== 'deleted' &&
-    data !== 'last_page' &&
-    data !== 'not_found'
-  ) {
-    throw new ServiceError('Réponse inattendue lors de la suppression.', 500);
-  }
-  return data;
 }

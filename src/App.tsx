@@ -1,5 +1,7 @@
+'use client';
+
 import { useCallback, useEffect, useState } from 'react';
-import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { useAuth } from './context/AuthContext.tsx';
 import { devbookApi } from './services/api.ts';
 import type {
   NotebookDetail,
@@ -14,12 +16,18 @@ import { NotebookWorkspace } from './components/pages/NotebookWorkspace.tsx';
 import { FavoritesView } from './components/resources/FavoritesView.tsx';
 import { SearchView } from './components/resources/SearchView.tsx';
 
-function AuthenticatedApp() {
-  const { user, getAccessToken, logout } = useAuth();
+function AuthenticatedApp({
+  initialRoute,
+  initialNotebookId,
+}: {
+  initialRoute: AppRoute;
+  initialNotebookId?: string;
+}) {
+  const { user, logout } = useAuth();
 
-  const [route, setRoute] = useState<AppRoute>('dashboard');
+  const [route, setRoute] = useState<AppRoute>(initialRoute);
   const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(
-    null
+    initialNotebookId ?? null
   );
   const [targetPageNumber, setTargetPageNumber] = useState<number>(1);
 
@@ -45,7 +53,7 @@ function AuthenticatedApp() {
     setNotebooksLoading(true);
     setNotebooksError(null);
     try {
-      const data = await devbookApi.listNotebooks(getAccessToken);
+      const data = await devbookApi.listNotebooks();
       setNotebooks(data);
     } catch (err) {
       setNotebooksError(
@@ -54,14 +62,14 @@ function AuthenticatedApp() {
     } finally {
       setNotebooksLoading(false);
     }
-  }, [getAccessToken]);
+  }, []);
 
   const loadNotebookDetail = useCallback(
     async (notebookId: string) => {
       setNotebookLoading(true);
       setNotebookError(null);
       try {
-        const data = await devbookApi.getNotebook(getAccessToken, notebookId);
+        const data = await devbookApi.getNotebook(notebookId);
         setActiveNotebook(data);
       } catch (err) {
         setNotebookError(
@@ -73,14 +81,14 @@ function AuthenticatedApp() {
         setNotebookLoading(false);
       }
     },
-    [getAccessToken]
+    []
   );
 
   const loadFavorites = useCallback(async () => {
     setFavoritesLoading(true);
     setFavoritesError(null);
     try {
-      const data = await devbookApi.listFavorites(getAccessToken);
+      const data = await devbookApi.listFavorites();
       setFavorites(data);
     } catch (err) {
       setFavoritesError(
@@ -91,7 +99,7 @@ function AuthenticatedApp() {
     } finally {
       setFavoritesLoading(false);
     }
-  }, [getAccessToken]);
+  }, []);
 
   const handleSearch = useCallback(
     async (query: string, category: string) => {
@@ -99,7 +107,6 @@ function AuthenticatedApp() {
       setSearchError(null);
       try {
         const data = await devbookApi.searchResources(
-          getAccessToken,
           query,
           category
         );
@@ -114,12 +121,16 @@ function AuthenticatedApp() {
         setSearchLoading(false);
       }
     },
-    [getAccessToken]
+    []
   );
 
   useEffect(() => {
-    loadNotebooks();
-  }, [loadNotebooks]);
+    if (initialRoute === 'favorites') {
+      loadFavorites();
+    } else {
+      loadNotebooks();
+    }
+  }, [initialRoute, loadFavorites, loadNotebooks]);
 
   const openNotebook = async (notebookId: string, pageNumber = 1) => {
     setSelectedNotebookId(notebookId);
@@ -127,6 +138,15 @@ function AuthenticatedApp() {
     setRoute('notebook');
     await loadNotebookDetail(notebookId);
   };
+
+  useEffect(() => {
+    if (initialNotebookId) {
+      setSelectedNotebookId(initialNotebookId);
+      setTargetPageNumber(1);
+      setRoute('notebook');
+      void loadNotebookDetail(initialNotebookId);
+    }
+  }, [initialNotebookId, loadNotebookDetail]);
 
   const handleNavigate = (next: 'dashboard' | 'favorites' | 'search') => {
     setRoute(next);
@@ -141,7 +161,7 @@ function AuthenticatedApp() {
     title: string;
     description: string;
   }) => {
-    const created = await devbookApi.createNotebook(getAccessToken, values);
+    const created = await devbookApi.createNotebook(values);
     setNotebooks((prev) => [created, ...prev]);
     await openNotebook(created.id, 1);
   };
@@ -151,7 +171,6 @@ function AuthenticatedApp() {
     values: { title: string; description: string }
   ) => {
     const updated = await devbookApi.updateNotebook(
-      getAccessToken,
       notebookId,
       values
     );
@@ -180,7 +199,7 @@ function AuthenticatedApp() {
   };
 
   const handleDeleteNotebook = async (notebookId: string) => {
-    await devbookApi.deleteNotebook(getAccessToken, notebookId);
+    await devbookApi.deleteNotebook(notebookId);
     setNotebooks((prev) => prev.filter((nb) => nb.id !== notebookId));
     if (selectedNotebookId === notebookId) {
       setSelectedNotebookId(null);
@@ -192,7 +211,6 @@ function AuthenticatedApp() {
   const handleCreatePage = async () => {
     if (!activeNotebook) return 1;
     const createdPage = await devbookApi.createPage(
-      getAccessToken,
       activeNotebook.id
     );
     const nextPages = [...activeNotebook.pages, createdPage];
@@ -203,7 +221,7 @@ function AuthenticatedApp() {
 
   const handleDeletePage = async (pageId: string) => {
     if (!activeNotebook) return;
-    await devbookApi.deletePage(getAccessToken, pageId);
+    await devbookApi.deletePage(pageId);
     await loadNotebookDetail(activeNotebook.id);
     await loadNotebooks();
   };
@@ -221,7 +239,7 @@ function AuthenticatedApp() {
     }
   ) => {
     if (!activeNotebook) return;
-    const created = await devbookApi.createResource(getAccessToken, pageId, values);
+    const created = await devbookApi.createResource(pageId, values);
     setActiveNotebook((prev) => {
       if (!prev) return prev;
       return {
@@ -254,7 +272,6 @@ function AuthenticatedApp() {
     }
   ) => {
     const updated = await devbookApi.updateResource(
-      getAccessToken,
       resourceId,
       values
     );
@@ -273,7 +290,7 @@ function AuthenticatedApp() {
   };
 
   const handleDeleteResource = async (resourceId: string) => {
-    await devbookApi.deleteResource(getAccessToken, resourceId);
+    await devbookApi.deleteResource(resourceId);
     setActiveNotebook((prev) => {
       if (!prev) return prev;
       return {
@@ -289,7 +306,6 @@ function AuthenticatedApp() {
 
   const handleToggleFavorite = async (resource: ResourceItem) => {
     const { isFavorite } = await devbookApi.toggleFavorite(
-      getAccessToken,
       resource.id
     );
 
@@ -362,7 +378,7 @@ function AuthenticatedApp() {
             onDeleteResource={handleDeleteResource}
             onToggleFavorite={handleToggleFavorite}
             onFetchMetadata={(url) =>
-              devbookApi.fetchMetadata(getAccessToken, url)
+              devbookApi.fetchMetadata(url)
             }
           />
         )}
@@ -393,7 +409,13 @@ function AuthenticatedApp() {
   );
 }
 
-function AppGate() {
+function AppGate({
+  initialRoute,
+  initialNotebookId,
+}: {
+  initialRoute: AppRoute;
+  initialNotebookId?: string;
+}) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -415,13 +437,25 @@ function AppGate() {
     return <LoginScreen />;
   }
 
-  return <AuthenticatedApp />;
+  return (
+    <AuthenticatedApp
+      initialRoute={initialRoute}
+      initialNotebookId={initialNotebookId}
+    />
+  );
 }
 
-export default function App() {
+export default function App({
+  initialRoute = 'dashboard',
+  initialNotebookId,
+}: {
+  initialRoute?: AppRoute;
+  initialNotebookId?: string;
+}) {
   return (
-    <AuthProvider>
-      <AppGate />
-    </AuthProvider>
+    <AppGate
+      initialRoute={initialRoute}
+      initialNotebookId={initialNotebookId}
+    />
   );
 }

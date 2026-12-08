@@ -1,5 +1,4 @@
 import {
-  RESOURCE_CATEGORIES,
   type NotebookDetail,
   type NotebookSummary,
   type PageDetail,
@@ -10,13 +9,7 @@ import type {
   NotebookRow,
   PageRow,
   ResourceRow,
-} from '../types/database.ts';
-
-export function asCategory(value: string): ResourceCategory {
-  return (RESOURCE_CATEGORIES as readonly string[]).includes(value)
-    ? (value as ResourceCategory)
-    : 'Autre';
-}
+} from '../db/schema.ts';
 
 export function toResourceItem(
   resource: ResourceRow,
@@ -25,13 +18,13 @@ export function toResourceItem(
 ): ResourceItem {
   return {
     id: resource.id,
-    pageId: resource.page_id,
+    pageId: resource.pageId,
     title: resource.title,
     url: resource.url,
     description: resource.description,
-    imageUrl: resource.image_url,
-    faviconUrl: resource.favicon_url,
-    category: asCategory(resource.category),
+    imageUrl: resource.imageUrl,
+    faviconUrl: resource.faviconUrl,
+    category: resource.category as ResourceCategory,
     position: resource.position,
     isFavorite,
     ...(origin && {
@@ -39,8 +32,8 @@ export function toResourceItem(
       notebookTitle: origin.notebookTitle,
       pageNumber: origin.pageNumber,
     }),
-    createdAt: resource.created_at,
-    updatedAt: resource.updated_at,
+    createdAt: resource.createdAt.toISOString(),
+    updatedAt: resource.updatedAt.toISOString(),
   };
 }
 
@@ -55,8 +48,8 @@ export function toNotebookSummary(
     description: notebook.description,
     pageCount,
     resourceCount,
-    createdAt: notebook.created_at,
-    updatedAt: notebook.updated_at,
+    createdAt: notebook.createdAt.toISOString(),
+    updatedAt: notebook.updatedAt.toISOString(),
   };
 }
 
@@ -66,9 +59,9 @@ export function toPageDetail(
 ): PageDetail {
   return {
     id: page.id,
-    notebookId: page.notebook_id,
-    pageNumber: page.page_number,
-    createdAt: page.created_at,
+    notebookId: page.notebookId,
+    pageNumber: page.pageNumber,
+    createdAt: page.createdAt.toISOString(),
     resources,
   };
 }
@@ -81,8 +74,8 @@ export function toNotebookDetail(
     id: notebook.id,
     title: notebook.title,
     description: notebook.description,
-    createdAt: notebook.created_at,
-    updatedAt: notebook.updated_at,
+    createdAt: notebook.createdAt.toISOString(),
+    updatedAt: notebook.updatedAt.toISOString(),
     pages,
   };
 }

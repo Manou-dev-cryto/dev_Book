@@ -10,7 +10,12 @@ export class ServiceError extends Error {
 
 export function isPostgresError(
   error: unknown
-): error is { code: string; message?: string; details?: string } {
+): error is {
+  code: string;
+  message?: string;
+  details?: string;
+  constraint?: string;
+} {
   return (
     typeof error === 'object' &&
     error !== null &&
