@@ -1,9 +1,12 @@
+'use client';
+
 import { useState } from 'react';
 import { BookMarked, Layers, Search, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
 import { useAuth } from '../../context/AuthContext.tsx';
 
-export function LoginScreen() {
-  const { login, authError, clearError } = useAuth();
+export function LoginScreen({ mode = 'login' }: { mode?: 'login' | 'register' }) {
+  const { login, authError, clearError, googleOAuthConfigured } = useAuth();
   const [signingIn, setSigningIn] = useState(false);
 
   const handleLogin = async () => {
@@ -41,7 +44,9 @@ export function LoginScreen() {
               </p>
 
               <h1 className="mt-3 font-display text-3xl sm:text-4xl lg:text-[42px] font-semibold leading-[1.12] text-[#1F1A17] [text-wrap:balance]">
-                Tous tes projets. Tous tes liens. Un seul endroit.
+                {mode === 'register'
+                  ? 'Crée ton espace de travail DevBook.'
+                  : 'Tous tes projets. Tous tes liens. Un seul endroit.'}
               </h1>
 
               <p className="mt-4 text-base text-[#5E544C] leading-relaxed max-w-xl">
@@ -87,7 +92,7 @@ export function LoginScreen() {
               <button
                 type="button"
                 onClick={handleLogin}
-                disabled={signingIn}
+                disabled={signingIn || !googleOAuthConfigured}
                 className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-xl bg-white border border-[#D4C7B2] hover:bg-[#FDFBF7] hover:border-[#B48454] text-[#1F1A17] text-sm font-semibold inline-flex items-center justify-center gap-3 shadow-sm transition-all cursor-pointer disabled:opacity-60"
               >
                 <svg
@@ -115,9 +120,33 @@ export function LoginScreen() {
                 <span>
                   {signingIn
                     ? 'Connexion en cours…'
-                    : 'Se connecter avec Google'}
+                    : !googleOAuthConfigured
+                      ? 'Google OAuth à configurer'
+                      : mode === 'register'
+                        ? 'Créer un compte avec Google'
+                        : 'Se connecter avec Google'}
                 </span>
               </button>
+
+              {!googleOAuthConfigured && (
+                <p
+                  role="status"
+                  className="mt-3 text-xs text-[#5E544C]"
+                >
+                  La connexion sera disponible après la configuration des
+                  identifiants OAuth Google.
+                </p>
+              )}
+
+              <p className="mt-3 text-xs text-[#5E544C]">
+                {mode === 'register' ? 'Déjà un compte ? ' : 'Nouveau sur DevBook ? '}
+                <Link
+                  href={mode === 'register' ? '/login' : '/register'}
+                  className="font-semibold text-[#6D28D9] underline underline-offset-2"
+                >
+                  {mode === 'register' ? 'Se connecter' : 'Créer un compte'}
+                </Link>
+              </p>
 
               <p className="mt-3 flex items-center gap-2 text-xs text-[#5E544C]">
                 <ShieldCheck className="w-4 h-4 text-[#996C3E] shrink-0" />

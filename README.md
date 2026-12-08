@@ -8,16 +8,18 @@ DevBook est un cahier numérique conçu pour les développeurs afin de centralis
 
 ## Technologies utilisées
 
-- **Frontend** : React 19, TypeScript, Vite, Tailwind CSS v4, Motion, Lucide React
-- **Backend** : Express (Node.js / `tsx`), validation Zod, parsing HTML `cheerio` (proxy métadonnées anti-SSRF)
-- **Base de données** : PostgreSQL (Cloud SQL) avec Drizzle ORM (`pg`, `drizzle-orm`, `drizzle-kit`)
-- **Authentification** : Firebase Authentication (Google Sign-In) + vérification serveur via `firebase-admin`
+- **Application** : Next.js App Router, React 19, TypeScript, Tailwind CSS v4, Motion, Lucide React
+- **Backend** : Route Handlers Next.js, validation Zod, parsing HTML `cheerio` (aperçus avec protection anti-SSRF)
+- **Base de données** : Neon PostgreSQL avec Drizzle ORM et `@neondatabase/serverless`
+- **Authentification** : Auth.js v5 avec sessions en base et Google OAuth (nécessite `AUTH_GOOGLE_ID` et `AUTH_GOOGLE_SECRET`)
+
+La migration est en cours : les nouvelles routes Next.js et le schéma Neon sont ajoutés, mais les anciens fichiers et dépendances Firebase/Express/Vite restent présents jusqu'à validation de la migration des données et confirmation avant leur suppression.
 
 ---
 
 ## Fonctionnalités disponibles
 
-- **Authentification & Isolation** : Connexion sécurisée et vérification du jeton Bearer côté serveur ; chaque utilisateur n'accède qu'à ses propres cahiers, feuilles, ressources et favoris.
+- **Authentification & Isolation** : Session Auth.js côté serveur ; chaque utilisateur n'accède qu'à ses propres cahiers, feuilles, ressources et favoris.
 - **Gestion des cahiers** : Création, consultation, renommage, description, suppression (avec confirmation) et comptage des feuilles et ressources.
 - **Feuilles & 6 emplacements** : Navigation précédent/suivant et accès direct par numéro de feuille ; ajout/suppression de feuilles ; contrainte stricte d'un maximum de **6 emplacements uniques** (positions 1 à 6) par feuille, vérifiée en base (`CHECK` + index unique) et côté serveur.
 - **Ressources & Aperçus sécurisés** : Ajout, modification, suppression, ouverture dans un nouvel onglet, récupération automatique Open Graph / titre / description / favicon côté serveur avec protection anti-SSRF (blocage localhost, IP privées, redirections internes), et saisie manuelle toujours disponible.
@@ -34,6 +36,11 @@ devbook/
 │   ├── icons/devbook-icon.svg
 │   └── manifest.json
 ├── src/
+│   ├── app/
+│   │   ├── api/                 # Route Handlers Next.js
+│   │   ├── dashboard/
+│   │   ├── login/
+│   │   └── notebooks/
 │   ├── assets/images/
 │   ├── components/
 │   │   ├── auth/LoginScreen.tsx
@@ -44,24 +51,23 @@ devbook/
 │   │   └── ui/ConfirmDialog.tsx
 │   ├── context/AuthContext.tsx
 │   ├── db/
-│   │   ├── drizzle.config.ts
-│   │   ├── index.ts
-│   │   ├── schema.ts
-│   │   └── users.ts
+│   │   ├── migrations/
+│   │   ├── neon-schema.ts
+│   │   └── neon.ts
 │   ├── lib/
-│   │   ├── firebase.ts
-│   │   └── firebase-admin.ts
-│   ├── middleware/auth.ts
-│   ├── server/
-│   │   ├── routes.ts
-│   │   └── ssrf.ts
-│   ├── services/api.ts
+│   │   └── auth/
+│   ├── services/
+│   │   ├── api.ts
+│   │   ├── favorite.service.ts
+│   │   ├── notebook.service.ts
+│   │   ├── page.service.ts
+│   │   └── resource.service.ts
 │   ├── types/devbook.ts
 │   ├── App.tsx
 │   ├── index.css
-│   └── main.tsx
+│   └── auth.ts
 ├── server.ts
-├── firebase-applet-config.json
+├── drizzle.neon.config.ts
 ├── package.json
 └── README.md
 ```
@@ -70,10 +76,13 @@ devbook/
 
 ## Variables d'environnement
 
-Provisionnées automatiquement par la plateforme pour PostgreSQL et Firebase :
-- `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD` (accès runtime applicatif)
-- `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` (migrations Drizzle Kit)
-- `firebase-applet-config.json` (configuration Firebase du projet)
+Copier `.env.example` vers `.env.local` et renseigner les valeurs dans l'environnement local ou d'hébergement :
+- `DATABASE_URL` : URL Neon poolée pour les requêtes applicatives.
+- `DATABASE_URL_UNPOOLED` : URL Neon directe utilisée par Drizzle Kit pour les migrations.
+- `AUTH_SECRET` : secret de session Auth.js.
+- `AUTH_GOOGLE_ID` et `AUTH_GOOGLE_SECRET` : identifiants OAuth Google. Tant qu'ils ne sont pas définis, la connexion Google reste désactivée.
+
+Ne jamais publier ces secrets. La configuration SQL Cloud et Firebase appartient encore à l'ancien backend; aucune donnée de production n'est importée automatiquement par cette étape.
 
 ---
 
@@ -81,17 +90,24 @@ Provisionnées automatiquement par la plateforme pour PostgreSQL et Firebase :
 
 ```bash
 # Installer les dépendances
-npm install
+bun install
 
-# Démarrer en développement (Express + Vite sur port 3000)
-npm run dev
+# Démarrer Next.js en développement
+bun run dev
 
 # Vérifier le typage TypeScript
-npm run lint
+bun run lint
+
+# Vérifier la configuration et les migrations Drizzle
+bun run db:check
+bun run db:generate
+bun run db:migrate
 
 # Compiler pour la production
-npm run build
+bun run build
 
 # Lancer le serveur de production
-npm start
+bun run start
 ```
+
+Appliquer les migrations uniquement sur une branche Neon de développement avant toute opération sur la production. Une sauvegarde de la base Cloud SQL et un export des utilisateurs Firebase sont requis avant toute migration de données ou suppression de l'ancien backend.
