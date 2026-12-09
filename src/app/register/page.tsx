@@ -1,5 +1,13 @@
 import { LoginScreen } from '../../components/auth/LoginScreen.tsx';
+import { getAuthErrorMessage } from '../auth-error.ts';
 
-export default function RegisterPage() {
-  return <LoginScreen mode="register" />;
+export const dynamic = 'force-dynamic';
+
+export default async function RegisterPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const { error } = await searchParams;
+  return <LoginScreen initialError={getAuthErrorMessage(error)} />;
 }

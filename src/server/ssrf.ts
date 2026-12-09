@@ -182,9 +182,17 @@ function normalizeHostname(url: URL): string {
 function isBlockedHostname(hostname: string): boolean {
   return (
     BLOCKED_HOSTNAMES.has(hostname) ||
-    ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.test'].some(
-      (suffix) => hostname.endsWith(suffix)
-    )
+    [
+      '.localhost',
+      '.local',
+      '.internal',
+      '.home.arpa',
+      '.lan',
+      '.test',
+      '.example',
+      '.invalid',
+      '.onion',
+    ].some((suffix) => hostname.endsWith(suffix))
   );
 }
 

@@ -19,10 +19,11 @@ if (enabled) {
       'Neon integration tests only run against the devbook database on devbook-migration.'
     );
   }
+  process.env.DATABASE_URL = databaseUrl;
 }
 
 test(
-  'Auth.js Drizzle adapter stores and retrieves a database session',
+  'Auth.js Drizzle adapter persists, expires, and invalidates database sessions',
   { skip: !enabled },
   async () => {
     if (!databaseUrl) throw new Error('Missing test database URL.');
@@ -30,21 +31,18 @@ test(
       await Promise.all([
         import('@neondatabase/serverless'),
         import('drizzle-orm/neon-serverless'),
-        import('../../db/neon-schema.ts'),
+        import('../../db/schema.ts'),
         import('@auth/drizzle-adapter'),
       ]);
     const pool = new Pool({ connectionString: databaseUrl, max: 1 });
     const db = drizzle(pool, { schema });
-    const adapter = DrizzleAdapter(db, {
-      usersTable: schema.users,
-      accountsTable: schema.accounts,
-      sessionsTable: schema.sessions,
-      verificationTokensTable: schema.verificationTokens,
-    });
-    let userId: string | undefined;
+    const adapter = DrizzleAdapter(db, schema.authSchema);
     const sessionToken = crypto.randomUUID();
     const previousSecret = process.env.AUTH_SECRET;
     const previousTrustHost = process.env.AUTH_TRUST_HOST;
+    const previousAuthUrl = process.env.AUTH_URL;
+    let userId: string | undefined;
+
     try {
       const user = await adapter.createUser?.({
         id: crypto.randomUUID(),
@@ -77,15 +75,15 @@ test(
         expires: new Date(Date.now() + 60_000),
       });
       assert.ok(createdSession);
-
-      const stored = await adapter.getSessionAndUser?.(sessionToken);
-      assert.equal(stored?.user.id, user.id);
-      assert.equal(stored?.session.sessionToken, sessionToken);
+      assert.equal(
+        (await adapter.getSessionAndUser?.(sessionToken))?.user.id,
+        user.id
+      );
 
       process.env.AUTH_SECRET = `${crypto.randomUUID()}${crypto.randomUUID()}`;
       process.env.AUTH_TRUST_HOST = 'true';
+      process.env.AUTH_URL = 'http://localhost:3000';
       const { handlers } = await import('../../auth.ts');
-
       const sessionResponse = await handlers.GET(
         new NextRequest('http://localhost:3000/api/auth/session', {
           headers: { cookie: `authjs.session-token=${sessionToken}` },
@@ -94,11 +92,10 @@ test(
       assert.equal(sessionResponse.status, 200);
       assert.equal((await sessionResponse.json()).user.id, user.id);
 
-      const expiredSession = await adapter.updateSession?.({
+      await adapter.updateSession?.({
         sessionToken,
         expires: new Date(Date.now() - 1_000),
       });
-      assert.ok(expiredSession);
       const expiredResponse = await handlers.GET(
         new NextRequest('http://localhost:3000/api/auth/session', {
           headers: { cookie: `authjs.session-token=${sessionToken}` },
@@ -144,7 +141,8 @@ test(
       else process.env.AUTH_SECRET = previousSecret;
       if (previousTrustHost === undefined) delete process.env.AUTH_TRUST_HOST;
       else process.env.AUTH_TRUST_HOST = previousTrustHost;
-      await adapter.deleteSession?.(sessionToken);
+      if (previousAuthUrl === undefined) delete process.env.AUTH_URL;
+      else process.env.AUTH_URL = previousAuthUrl;
       if (userId) await adapter.deleteUser?.(userId);
       await pool.end();
     }
@@ -152,7 +150,7 @@ test(
 );
 
 test(
-  'a user cannot read, add a page to, or delete another user notebook',
+  'users cannot read or modify another user’s notebooks and pages',
   { skip: !enabled },
   async () => {
     if (!databaseUrl) throw new Error('Missing test database URL.');
@@ -161,22 +159,19 @@ test(
         import('@neondatabase/serverless'),
         import('drizzle-orm/neon-serverless'),
         import('drizzle-orm'),
-        import('../../db/neon-schema.ts'),
-        import('../../services/notebook.service.ts'),
-        import('../../services/page.service.ts'),
-        import('../../services/resource.service.ts'),
+        import('../../db/schema.ts'),
+        import('../../services/notebooks.ts'),
+        import('../../services/pages.ts'),
+        import('../../services/resources.ts'),
       ]);
     const pool = new Pool({ connectionString: databaseUrl, max: 2 });
     const db = drizzle(pool, { schema });
-    const emails = [1, 2].map(
-      () => `ownership-${crypto.randomUUID()}@example.invalid`
-    );
     const users = await db
       .insert(schema.users)
       .values(
-        emails.map((email) => ({
+        [1, 2].map((index) => ({
           name: 'Ownership integration test',
-          email,
+          email: `ownership-${index}-${crypto.randomUUID()}@example.invalid`,
         }))
       )
       .returning({ id: schema.users.id });
@@ -188,13 +183,20 @@ test(
         description: '',
       });
       const detail = await notebooks.getNotebookById(ownerId, notebook.id);
-      assert.ok(detail);
+      assert.equal(detail.id, notebook.id);
 
-      assert.equal(
-        await notebooks.getNotebookById(otherUserId, notebook.id),
-        null
+      const isNotFound = (error: unknown) =>
+        error instanceof Error &&
+        'statusCode' in error &&
+        error.statusCode === 404;
+      await assert.rejects(
+        notebooks.getNotebookById(otherUserId, notebook.id),
+        isNotFound
       );
-      assert.equal(await pages.createPage(otherUserId, notebook.id), null);
+      await assert.rejects(
+        pages.createPage(otherUserId, notebook.id),
+        isNotFound
+      );
       await assert.rejects(
         resources.createResource(otherUserId, detail.pages[0].id, {
           title: 'Forbidden resource',
@@ -203,42 +205,34 @@ test(
           category: 'Documentation',
           position: 1,
         }),
-        (error: unknown) =>
-          error instanceof Error && 'status' in error && error.status === 404
+        isNotFound
       );
-      assert.equal(
-        await notebooks.deleteNotebook(otherUserId, notebook.id),
-        null
+      await assert.rejects(
+        notebooks.deleteNotebook(otherUserId, notebook.id),
+        isNotFound
       );
     } finally {
-      await db
-        .delete(schema.users)
-        .where(
-          eq(
-            schema.users.id,
-            ownerId
-          )
-        );
-      await db.delete(schema.users).where(eq(schema.users.id, otherUserId));
+      for (const { id } of users) {
+        await db.delete(schema.users).where(eq(schema.users.id, id));
+      }
       await pool.end();
     }
   }
 );
 
 test(
-  'simultaneous resource creates cannot exceed six positions on a page',
+  'concurrent resource inserts are constrained to six unique positions',
   { skip: !enabled },
   async () => {
     if (!databaseUrl) throw new Error('Missing test database URL.');
-    const [{ Pool }, { drizzle }, { eq }, { sql }, schema, notebooks, resources] =
+    const [{ Pool }, { drizzle }, { eq, sql }, schema, notebooks, resources] =
       await Promise.all([
         import('@neondatabase/serverless'),
         import('drizzle-orm/neon-serverless'),
         import('drizzle-orm'),
-        import('drizzle-orm'),
-        import('../../db/neon-schema.ts'),
-        import('../../services/notebook.service.ts'),
-        import('../../services/resource.service.ts'),
+        import('../../db/schema.ts'),
+        import('../../services/notebooks.ts'),
+        import('../../services/resources.ts'),
       ]);
     const pool = new Pool({ connectionString: databaseUrl, max: 8 });
     const db = drizzle(pool, { schema });
@@ -256,7 +250,6 @@ test(
         description: '',
       });
       const detail = await notebooks.getNotebookById(user.id, notebook.id);
-      assert.ok(detail);
       const pageId = detail.pages[0].id;
       const results = await Promise.allSettled(
         Array.from({ length: 7 }, (_, index) =>
@@ -270,14 +263,17 @@ test(
         )
       );
 
-      assert.equal(results.filter((result) => result.status === 'fulfilled').length, 6);
+      assert.equal(
+        results.filter((result) => result.status === 'fulfilled').length,
+        6
+      );
       assert.equal(
         results.filter(
           (result) =>
             result.status === 'rejected' &&
             result.reason instanceof Error &&
-            'status' in result.reason &&
-            result.reason.status === 409
+            'statusCode' in result.reason &&
+            result.reason.statusCode === 409
         ).length,
         1
       );

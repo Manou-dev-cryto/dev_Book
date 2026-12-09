@@ -56,6 +56,9 @@ test('IPv6 public-address checks reject local, mapped, and reserved ranges', () 
 test('URL validation rejects internal hosts, credentials, non-HTTP schemes, and unusual ports', async () => {
   for (const url of [
     'http://localhost/',
+    'http://preview.example/',
+    'http://service.invalid/',
+    'http://hidden-service.onion/',
     'http://127.0.0.1/',
     'http://[::1]/',
     'http://user:pass@example.com/',
@@ -75,7 +78,7 @@ test('URL validation rejects internal hosts, credentials, non-HTTP schemes, and 
 test('mixed public and private DNS answers are rejected before requesting', async () => {
   let requestCount = 0;
   await assert.rejects(
-    fetchSafeUrlMetadata('https://mixed.example/', {
+    fetchSafeUrlMetadata('https://mixed.example.com/', {
       resolveAddresses: async () => [
         { address: '8.8.8.8', family: 4 },
         { address: '10.0.0.1', family: 4 },
@@ -93,7 +96,7 @@ test('mixed public and private DNS answers are rejected before requesting', asyn
 test('DNS rebinding cannot change the IP passed to the pinned request', async () => {
   let lookupCount = 0;
   const usedAddresses: string[] = [];
-  const result = await fetchSafeUrlMetadata('https://rebind.example/', {
+  const result = await fetchSafeUrlMetadata('https://rebind.example.com/', {
     resolveAddresses: async () => {
       lookupCount += 1;
       return lookupCount === 1
@@ -118,9 +121,9 @@ test('DNS rebinding cannot change the IP passed to the pinned request', async ()
 test('each redirect is resolved and validated before the next request', async () => {
   let requestCount = 0;
   await assert.rejects(
-    fetchSafeUrlMetadata('https://start.example/', {
+    fetchSafeUrlMetadata('https://start.example.com/', {
       resolveAddresses: async (hostname) =>
-        hostname === 'start.example'
+        hostname === 'start.example.com'
           ? [{ address: '8.8.8.8', family: 4 }]
           : [{ address: '169.254.169.254', family: 4 }],
       requestPinned: async () => {
@@ -165,7 +168,7 @@ test('the HTTP request connects to the selected IP while retaining the host head
     },
     async (port) => {
       const response = await requestPinned(
-        new URL(`http://pinned.example:${port}/`),
+        new URL(`http://pinned.example.com:${port}/`),
         { address: '127.0.0.1', family: 4 },
         1000,
         1024
@@ -174,7 +177,7 @@ test('the HTTP request connects to the selected IP while retaining the host head
       assert.equal(response.body.toString(), '<title>pinned</title>');
     }
   );
-  assert.match(hostHeader, /^pinned\.example:/);
+  assert.match(hostHeader, /^pinned\.example\.com:/);
 });
 
 test('pinned HTTP requests time out and enforce the response-size cap', async () => {
@@ -183,7 +186,7 @@ test('pinned HTTP requests time out and enforce the response-size cap', async ()
     async (port) => {
       await assert.rejects(
         requestPinned(
-          new URL(`http://timeout.example:${port}/`),
+          new URL(`http://timeout.example.com:${port}/`),
           { address: '127.0.0.1', family: 4 },
           30,
           1024
@@ -204,7 +207,7 @@ test('pinned HTTP requests time out and enforce the response-size cap', async ()
     async (port) => {
       await assert.rejects(
         requestPinned(
-          new URL(`http://large.example:${port}/`),
+          new URL(`http://large.example.com:${port}/`),
           { address: '127.0.0.1', family: 4 },
           1000,
           16
@@ -216,7 +219,7 @@ test('pinned HTTP requests time out and enforce the response-size cap', async ()
 });
 
 test('metadata lookup has a deadline even when DNS stalls', async () => {
-  const result = await fetchSafeUrlMetadata('https://slow.example/', {
+  const result = await fetchSafeUrlMetadata('https://slow.example.com/', {
     resolveAddresses: () => new Promise(() => {}),
     timeoutMs: 20,
   });

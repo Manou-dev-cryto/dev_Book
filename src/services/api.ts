@@ -19,9 +19,10 @@ async function apiFetch<T>(
 
   const response = await fetch(`/api${path}`, {
     ...options,
-    credentials: 'same-origin',
     headers,
+    credentials: 'same-origin',
   });
+  if (response.status === 204) return undefined as T;
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -43,11 +44,11 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  getNotebook: (notebookId: number) =>
+  getNotebook: (notebookId: string) =>
     apiFetch<NotebookDetail>(`/notebooks/${notebookId}`),
 
   updateNotebook: (
-    notebookId: number,
+    notebookId: string,
     payload: { title: string; description: string }
   ) =>
     apiFetch<NotebookSummary>(`/notebooks/${notebookId}`, {
@@ -55,23 +56,32 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  deleteNotebook: (notebookId: number) =>
-    apiFetch<{ deletedId: number }>(`/notebooks/${notebookId}`, {
+  deleteNotebook: (notebookId: string) =>
+    apiFetch<{ deletedId: string }>(`/notebooks/${notebookId}`, {
       method: 'DELETE',
     }),
 
-  createPage: (notebookId: number) =>
+  createPage: (notebookId: string) =>
     apiFetch<PageDetail>(`/notebooks/${notebookId}/pages`, {
       method: 'POST',
     }),
 
-  deletePage: (pageId: number) =>
-    apiFetch<{ deletedId: number }>(`/pages/${pageId}`, {
+  getPagesByNotebook: (notebookId: string) =>
+    apiFetch<PageDetail[]>(`/notebooks/${notebookId}/pages`),
+
+  getPageById: (pageId: string) =>
+    apiFetch<PageDetail>(`/pages/${pageId}`),
+
+  getResourcesByPage: (pageId: string) =>
+    apiFetch<ResourceItem[]>(`/pages/${pageId}/resources`),
+
+  deletePage: (pageId: string) =>
+    apiFetch<{ deletedId: string }>(`/pages/${pageId}`, {
       method: 'DELETE',
     }),
 
   createResource: (
-    pageId: number,
+    pageId: string,
     payload: {
       title: string;
       url: string;
@@ -88,7 +98,7 @@ export const devbookApi = {
     }),
 
   updateResource: (
-    resourceId: number,
+    resourceId: string,
     payload: {
       title: string;
       url: string;
@@ -104,15 +114,24 @@ export const devbookApi = {
       body: JSON.stringify(payload),
     }),
 
-  deleteResource: (resourceId: number) =>
-    apiFetch<{ deletedId: number }>(`/resources/${resourceId}`, {
+  deleteResource: (resourceId: string) =>
+    apiFetch<{ deletedId: string }>(`/resources/${resourceId}`, {
       method: 'DELETE',
     }),
 
-  toggleFavorite: (resourceId: number) =>
+  toggleFavorite: (resourceId: string) =>
     apiFetch<{ isFavorite: boolean }>(`/resources/${resourceId}/favorite`, {
       method: 'POST',
     }),
+
+  addFavorite: (resourceId: string) =>
+    apiFetch<void>('/favorites', {
+      method: 'POST',
+      body: JSON.stringify({ resourceId }),
+    }),
+
+  removeFavorite: (resourceId: string) =>
+    apiFetch<void>(`/favorites/${resourceId}`, { method: 'DELETE' }),
 
   listFavorites: () => apiFetch<ResourceItem[]>('/favorites'),
 
@@ -120,10 +139,8 @@ export const devbookApi = {
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (category && category !== 'Toutes') params.set('category', category);
-    const queryString = params.toString();
-    return apiFetch<ResourceItem[]>(
-      `/search${queryString ? `?${queryString}` : ''}`
-    );
+    const qs = params.toString();
+    return apiFetch<ResourceItem[]>(`/search${qs ? `?${qs}` : ''}`);
   },
 
   fetchMetadata: (url: string) =>

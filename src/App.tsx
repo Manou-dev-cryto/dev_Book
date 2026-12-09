@@ -17,16 +17,16 @@ import { FavoritesView } from './components/resources/FavoritesView.tsx';
 import { SearchView } from './components/resources/SearchView.tsx';
 
 function AuthenticatedApp({
+  initialRoute,
   initialNotebookId,
 }: {
-  initialNotebookId?: number;
+  initialRoute: AppRoute;
+  initialNotebookId?: string;
 }) {
   const { user, logout } = useAuth();
 
-  const [route, setRoute] = useState<AppRoute>(
-    initialNotebookId ? 'notebook' : 'dashboard'
-  );
-  const [selectedNotebookId, setSelectedNotebookId] = useState<number | null>(
+  const [route, setRoute] = useState<AppRoute>(initialRoute);
+  const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(
     initialNotebookId ?? null
   );
   const [targetPageNumber, setTargetPageNumber] = useState<number>(1);
@@ -65,7 +65,7 @@ function AuthenticatedApp({
   }, []);
 
   const loadNotebookDetail = useCallback(
-    async (notebookId: number) => {
+    async (notebookId: string) => {
       setNotebookLoading(true);
       setNotebookError(null);
       try {
@@ -106,7 +106,10 @@ function AuthenticatedApp({
       setSearchLoading(true);
       setSearchError(null);
       try {
-        const data = await devbookApi.searchResources(query, category);
+        const data = await devbookApi.searchResources(
+          query,
+          category
+        );
         setSearchResults(data);
       } catch (err) {
         setSearchError(
@@ -122,23 +125,28 @@ function AuthenticatedApp({
   );
 
   useEffect(() => {
-    loadNotebooks();
-  }, [loadNotebooks]);
-
-  useEffect(() => {
-    if (initialNotebookId) {
-      setSelectedNotebookId(initialNotebookId);
-      setRoute('notebook');
-      void loadNotebookDetail(initialNotebookId);
+    if (initialRoute === 'favorites') {
+      loadFavorites();
+    } else {
+      loadNotebooks();
     }
-  }, [initialNotebookId, loadNotebookDetail]);
+  }, [initialRoute, loadFavorites, loadNotebooks]);
 
-  const openNotebook = async (notebookId: number, pageNumber = 1) => {
+  const openNotebook = async (notebookId: string, pageNumber = 1) => {
     setSelectedNotebookId(notebookId);
     setTargetPageNumber(pageNumber);
     setRoute('notebook');
     await loadNotebookDetail(notebookId);
   };
+
+  useEffect(() => {
+    if (initialNotebookId) {
+      setSelectedNotebookId(initialNotebookId);
+      setTargetPageNumber(1);
+      setRoute('notebook');
+      void loadNotebookDetail(initialNotebookId);
+    }
+  }, [initialNotebookId, loadNotebookDetail]);
 
   const handleNavigate = (next: 'dashboard' | 'favorites' | 'search') => {
     setRoute(next);
@@ -159,10 +167,13 @@ function AuthenticatedApp({
   };
 
   const handleUpdateNotebook = async (
-    notebookId: number,
+    notebookId: string,
     values: { title: string; description: string }
   ) => {
-    const updated = await devbookApi.updateNotebook(notebookId, values);
+    const updated = await devbookApi.updateNotebook(
+      notebookId,
+      values
+    );
     setNotebooks((prev) =>
       prev.map((nb) =>
         nb.id === notebookId
@@ -187,7 +198,7 @@ function AuthenticatedApp({
     );
   };
 
-  const handleDeleteNotebook = async (notebookId: number) => {
+  const handleDeleteNotebook = async (notebookId: string) => {
     await devbookApi.deleteNotebook(notebookId);
     setNotebooks((prev) => prev.filter((nb) => nb.id !== notebookId));
     if (selectedNotebookId === notebookId) {
@@ -199,14 +210,16 @@ function AuthenticatedApp({
 
   const handleCreatePage = async () => {
     if (!activeNotebook) return 1;
-    const createdPage = await devbookApi.createPage(activeNotebook.id);
+    const createdPage = await devbookApi.createPage(
+      activeNotebook.id
+    );
     const nextPages = [...activeNotebook.pages, createdPage];
     setActiveNotebook({ ...activeNotebook, pages: nextPages });
     await loadNotebooks();
     return nextPages.length;
   };
 
-  const handleDeletePage = async (pageId: number) => {
+  const handleDeletePage = async (pageId: string) => {
     if (!activeNotebook) return;
     await devbookApi.deletePage(pageId);
     await loadNotebookDetail(activeNotebook.id);
@@ -214,7 +227,7 @@ function AuthenticatedApp({
   };
 
   const handleCreateResource = async (
-    pageId: number,
+    pageId: string,
     values: {
       title: string;
       url: string;
@@ -247,7 +260,7 @@ function AuthenticatedApp({
   };
 
   const handleUpdateResource = async (
-    resourceId: number,
+    resourceId: string,
     values: {
       title: string;
       url: string;
@@ -258,7 +271,10 @@ function AuthenticatedApp({
       faviconUrl: string | null;
     }
   ) => {
-    const updated = await devbookApi.updateResource(resourceId, values);
+    const updated = await devbookApi.updateResource(
+      resourceId,
+      values
+    );
     setActiveNotebook((prev) => {
       if (!prev) return prev;
       return {
@@ -273,7 +289,7 @@ function AuthenticatedApp({
     });
   };
 
-  const handleDeleteResource = async (resourceId: number) => {
+  const handleDeleteResource = async (resourceId: string) => {
     await devbookApi.deleteResource(resourceId);
     setActiveNotebook((prev) => {
       if (!prev) return prev;
@@ -289,7 +305,9 @@ function AuthenticatedApp({
   };
 
   const handleToggleFavorite = async (resource: ResourceItem) => {
-    const { isFavorite } = await devbookApi.toggleFavorite(resource.id);
+    const { isFavorite } = await devbookApi.toggleFavorite(
+      resource.id
+    );
 
     setActiveNotebook((prev) => {
       if (!prev) return prev;
@@ -359,7 +377,9 @@ function AuthenticatedApp({
             onUpdateResource={handleUpdateResource}
             onDeleteResource={handleDeleteResource}
             onToggleFavorite={handleToggleFavorite}
-            onFetchMetadata={(url) => devbookApi.fetchMetadata(url)}
+            onFetchMetadata={(url) =>
+              devbookApi.fetchMetadata(url)
+            }
           />
         )}
 
@@ -389,7 +409,13 @@ function AuthenticatedApp({
   );
 }
 
-function AppGate({ initialNotebookId }: { initialNotebookId?: number }) {
+function AppGate({
+  initialRoute,
+  initialNotebookId,
+}: {
+  initialRoute: AppRoute;
+  initialNotebookId?: string;
+}) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -411,13 +437,25 @@ function AppGate({ initialNotebookId }: { initialNotebookId?: number }) {
     return <LoginScreen />;
   }
 
-  return <AuthenticatedApp initialNotebookId={initialNotebookId} />;
+  return (
+    <AuthenticatedApp
+      initialRoute={initialRoute}
+      initialNotebookId={initialNotebookId}
+    />
+  );
 }
 
 export default function App({
+  initialRoute = 'dashboard',
   initialNotebookId,
 }: {
-  initialNotebookId?: number;
+  initialRoute?: AppRoute;
+  initialNotebookId?: string;
 }) {
-  return <AppGate initialNotebookId={initialNotebookId} />;
+  return (
+    <AppGate
+      initialRoute={initialRoute}
+      initialNotebookId={initialNotebookId}
+    />
+  );
 }

@@ -32,9 +32,9 @@ interface NotebookWorkspaceProps {
     description: string;
   }) => Promise<void>;
   onCreatePage: () => Promise<number>;
-  onDeletePage: (pageId: number) => Promise<void>;
+  onDeletePage: (pageId: string) => Promise<void>;
   onCreateResource: (
-    pageId: number,
+    pageId: string,
     values: {
       title: string;
       url: string;
@@ -46,7 +46,7 @@ interface NotebookWorkspaceProps {
     }
   ) => Promise<void>;
   onUpdateResource: (
-    resourceId: number,
+    resourceId: string,
     values: {
       title: string;
       url: string;
@@ -57,7 +57,7 @@ interface NotebookWorkspaceProps {
       faviconUrl: string | null;
     }
   ) => Promise<void>;
-  onDeleteResource: (resourceId: number) => Promise<void>;
+  onDeleteResource: (resourceId: string) => Promise<void>;
   onToggleFavorite: (resource: ResourceItem) => Promise<void>;
   onFetchMetadata: (url: string) => Promise<UrlMetadataPreview>;
 }

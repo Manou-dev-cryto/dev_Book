@@ -12,7 +12,7 @@ interface SearchViewProps {
   error: string | null;
   onSearch: (query: string, category: string) => void;
   onToggleFavorite: (resource: ResourceItem) => Promise<void>;
-  onOpenOrigin: (notebookId: number, pageNumber: number) => void;
+  onOpenOrigin: (notebookId: string, pageNumber: number) => void;
 }
 
 const FILTER_OPTIONS = ['Toutes', ...RESOURCE_CATEGORIES] as const;

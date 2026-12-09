@@ -16,16 +16,16 @@ interface DashboardViewProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  onOpenNotebook: (notebookId: number) => void;
+  onOpenNotebook: (notebookId: string) => void;
   onCreateNotebook: (values: {
     title: string;
     description: string;
   }) => Promise<void>;
   onUpdateNotebook: (
-    notebookId: number,
+    notebookId: string,
     values: { title: string; description: string }
   ) => Promise<void>;
-  onDeleteNotebook: (notebookId: number) => Promise<void>;
+  onDeleteNotebook: (notebookId: string) => Promise<void>;
 }
 
 export function DashboardView({

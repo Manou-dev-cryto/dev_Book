@@ -12,7 +12,7 @@ import type { ResourceItem } from '../../types/devbook.ts';
 interface ResourceCardProps {
   resource: ResourceItem;
   showOrigin?: boolean;
-  onOpenOrigin?: (notebookId: number, pageNumber: number) => void;
+  onOpenOrigin?: (notebookId: string, pageNumber: number) => void;
   onEdit?: (resource: ResourceItem) => void;
   onDelete?: (resource: ResourceItem) => void;
   onToggleFavorite: (resource: ResourceItem) => void;

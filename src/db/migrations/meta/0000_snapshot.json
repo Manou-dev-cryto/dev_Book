@@ -1,5 +1,5 @@
 {
-  "id": "6c05968f-491d-4389-8227-efe912ce8466",
+  "id": "ea3c5136-d2dc-4bfa-a193-b249f67d6421",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -108,8 +108,8 @@
         }
       },
       "compositePrimaryKeys": {
-        "accounts_provider_account_id_pk": {
-          "name": "accounts_provider_account_id_pk",
+        "accounts_provider_account_pk": {
+          "name": "accounts_provider_account_pk",
           "columns": [
             "provider",
             "provider_account_id"
@@ -127,9 +127,10 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "serial",
+          "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
         "user_id": {
           "name": "user_id",
@@ -139,7 +140,7 @@
         },
         "resource_id": {
           "name": "resource_id",
-          "type": "integer",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -152,8 +153,8 @@
         }
       },
       "indexes": {
-        "favorites_user_resource_uidx": {
-          "name": "favorites_user_resource_uidx",
+        "favorites_user_resource_unique": {
+          "name": "favorites_user_resource_unique",
           "columns": [
             {
               "expression": "user_id",
@@ -173,11 +174,32 @@
           "method": "btree",
           "with": {}
         },
-        "favorites_user_id_idx": {
-          "name": "favorites_user_id_idx",
+        "favorites_user_created_idx": {
+          "name": "favorites_user_created_idx",
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "favorites_resource_idx": {
+          "name": "favorites_resource_idx",
+          "columns": [
+            {
+              "expression": "resource_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -229,9 +251,10 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "serial",
+          "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
         "user_id": {
           "name": "user_id",
@@ -268,11 +291,17 @@
         }
       },
       "indexes": {
-        "notebooks_user_id_idx": {
-          "name": "notebooks_user_id_idx",
+        "notebooks_user_updated_idx": {
+          "name": "notebooks_user_updated_idx",
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -302,7 +331,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "notebooks_title_length_check": {
+          "name": "notebooks_title_length_check",
+          "value": "char_length(btrim(\"notebooks\".\"title\")) between 1 and 80"
+        },
+        "notebooks_description_length_check": {
+          "name": "notebooks_description_length_check",
+          "value": "char_length(\"notebooks\".\"description\") <= 280"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.pages": {
@@ -311,13 +349,14 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "serial",
+          "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
         "notebook_id": {
           "name": "notebook_id",
-          "type": "integer",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -336,8 +375,8 @@
         }
       },
       "indexes": {
-        "pages_notebook_page_number_uidx": {
-          "name": "pages_notebook_page_number_uidx",
+        "pages_notebook_page_number_unique": {
+          "name": "pages_notebook_page_number_unique",
           "columns": [
             {
               "expression": "notebook_id",
@@ -377,8 +416,8 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "pages_page_number_positive": {
-          "name": "pages_page_number_positive",
+        "pages_page_number_check": {
+          "name": "pages_page_number_check",
           "value": "\"pages\".\"page_number\" >= 1"
         }
       },
@@ -390,13 +429,14 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "serial",
+          "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
         "page_id": {
           "name": "page_id",
-          "type": "integer",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -459,8 +499,8 @@
         }
       },
       "indexes": {
-        "resources_page_position_uidx": {
-          "name": "resources_page_position_uidx",
+        "resources_page_position_unique": {
+          "name": "resources_page_position_unique",
           "columns": [
             {
               "expression": "page_id",
@@ -476,6 +516,21 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "resources_page_idx": {
+          "name": "resources_page_idx",
+          "columns": [
+            {
+              "expression": "page_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -500,9 +555,25 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "resources_position_range": {
-          "name": "resources_position_range",
-          "value": "\"resources\".\"position\" >= 1 AND \"resources\".\"position\" <= 6"
+        "resources_title_length_check": {
+          "name": "resources_title_length_check",
+          "value": "char_length(btrim(\"resources\".\"title\")) between 1 and 120"
+        },
+        "resources_url_check": {
+          "name": "resources_url_check",
+          "value": "\"resources\".\"url\" ~* '^https?://[^[:space:]]+$' and char_length(\"resources\".\"url\") <= 2048"
+        },
+        "resources_description_length_check": {
+          "name": "resources_description_length_check",
+          "value": "char_length(\"resources\".\"description\") <= 320"
+        },
+        "resources_position_check": {
+          "name": "resources_position_check",
+          "value": "\"resources\".\"position\" between 1 and 6"
+        },
+        "resources_category_check": {
+          "name": "resources_category_check",
+          "value": "\"resources\".\"category\" in ('Projet', 'Site web', 'Application', 'Outil dev', 'Documentation', 'Autre')"
         }
       },
       "isRLSEnabled": false
@@ -588,7 +659,7 @@
           "name": "email",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "email_verified": {
           "name": "email_verified",
@@ -598,6 +669,12 @@
         },
         "image": {
           "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "password_hash": {
+          "name": "password_hash",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -618,8 +695,8 @@
         }
       },
       "indexes": {
-        "users_email_idx": {
-          "name": "users_email_idx",
+        "users_email_unique": {
+          "name": "users_email_unique",
           "columns": [
             {
               "expression": "email",
@@ -628,7 +705,7 @@
               "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -636,15 +713,7 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "users_email_unique": {
-          "name": "users_email_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -672,23 +741,7 @@
           "notNull": true
         }
       },
-      "indexes": {
-        "verification_tokens_token_uidx": {
-          "name": "verification_tokens_token_uidx",
-          "columns": [
-            {
-              "expression": "token",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "verification_tokens_identifier_token_pk": {

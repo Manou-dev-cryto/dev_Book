@@ -23,16 +23,24 @@ export const notebookInputSchema = z.object({
     .max(280, 'La description ne doit pas dépasser 280 caractères.')
     .optional()
     .default(''),
-});
+}).strict();
+
+export type NotebookInput = z.infer<typeof notebookInputSchema>;
 
 export const resourceUrlSchema = z
   .string()
   .trim()
+  .max(2048, 'URL trop longue.')
   .url('Entre une URL valide (ex: https://react.dev).')
-  .refine(
-    (val) => val.startsWith('http://') || val.startsWith('https://'),
-    'Seuls les protocoles http:// et https:// sont autorisés.'
-  );
+  .refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password
+    );
+  }, 'Seules les URLs HTTP(S) sans identifiants sont autorisées.');
 
 export const resourceCreateSchema = z.object({
   title: z
@@ -53,9 +61,11 @@ export const resourceCreateSchema = z.object({
     .int()
     .min(1, 'La position doit être comprise entre 1 et 6.')
     .max(6, 'La position doit être comprise entre 1 et 6.'),
-  imageUrl: z.string().trim().url().nullable().optional(),
-  faviconUrl: z.string().trim().url().nullable().optional(),
-});
+  imageUrl: resourceUrlSchema.nullable().optional(),
+  faviconUrl: resourceUrlSchema.nullable().optional(),
+}).strict();
+
+export type ResourceCreateInput = z.infer<typeof resourceCreateSchema>;
 
 export const resourceUpdateSchema = z.object({
   title: z
@@ -77,16 +87,27 @@ export const resourceUpdateSchema = z.object({
     .min(1, 'La position doit être comprise entre 1 et 6.')
     .max(6, 'La position doit être comprise entre 1 et 6.')
     .optional(),
-  imageUrl: z.string().trim().url().nullable().optional(),
-  faviconUrl: z.string().trim().url().nullable().optional(),
-});
+  imageUrl: resourceUrlSchema.nullable().optional(),
+  faviconUrl: resourceUrlSchema.nullable().optional(),
+}).strict();
+
+export type ResourceUpdateInput = z.infer<typeof resourceUpdateSchema>;
 
 export const metadataRequestSchema = z.object({
   url: resourceUrlSchema,
 });
 
+export const uuidSchema = z.string().uuid('Identifiant invalide.');
+export const favoriteInputSchema = z.object({
+  resourceId: uuidSchema,
+}).strict();
+export const searchInputSchema = z.object({
+  query: z.string().trim().max(120).optional().default(''),
+  category: z.enum(['Toutes', ...RESOURCE_CATEGORIES]).optional(),
+}).strict();
+
 export interface NotebookSummary {
-  id: number;
+  id: string;
   title: string;
   description: string;
   pageCount: number;
@@ -96,8 +117,8 @@ export interface NotebookSummary {
 }
 
 export interface ResourceItem {
-  id: number;
-  pageId: number;
+  id: string;
+  pageId: string;
   title: string;
   url: string;
   description: string;
@@ -106,7 +127,7 @@ export interface ResourceItem {
   category: ResourceCategory;
   position: number;
   isFavorite: boolean;
-  notebookId?: number;
+  notebookId?: string;
   notebookTitle?: string;
   pageNumber?: number;
   createdAt: string;
@@ -114,15 +135,15 @@ export interface ResourceItem {
 }
 
 export interface PageDetail {
-  id: number;
-  notebookId: number;
+  id: string;
+  notebookId: string;
   pageNumber: number;
   createdAt: string;
   resources: ResourceItem[];
 }
 
 export interface NotebookDetail {
-  id: number;
+  id: string;
   title: string;
   description: string;
   createdAt: string;

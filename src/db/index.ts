@@ -1,29 +1,25 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import 'server-only';
+import { Pool } from '@neondatabase/serverless';
+import { drizzle } from 'drizzle-orm/neon-serverless';
 import * as schema from './schema.ts';
 
-declare global {
-  var _postgresPool: Pool | undefined;
+let pool: Pool | undefined;
+let database: ReturnType<typeof createDatabase> | undefined;
+
+function createDatabase(connectionPool: Pool) {
+  return drizzle(connectionPool, { schema });
 }
 
-export const createPool = () => {
-  if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
-      max: 10,
-      connectionTimeoutMillis: 15000,
-    });
+export function isDatabaseConfigured() {
+  return Boolean(process.env.DATABASE_URL);
+}
 
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
-    });
+export function getDb() {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL doit être configuré côté serveur.');
   }
-  return global._postgresPool;
-};
-
-const pool = createPool();
-
-export const db = drizzle(pool, { schema });
+  if (!pool) pool = new Pool({ connectionString: databaseUrl });
+  if (!database) database = createDatabase(pool);
+  return database;
+}

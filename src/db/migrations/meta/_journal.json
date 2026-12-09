@@ -5,8 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1796748497078,
-      "tag": "0000_orange_boomerang",
+      "when": 1796747694740,
+      "tag": "0000_late_sunspot",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796747870783,
+      "tag": "0001_acoustic_nebula",
       "breakpoints": true
     }
   ]
