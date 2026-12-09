@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   and,
+  count,
   desc,
   eq,
   ilike,
@@ -54,34 +55,68 @@ export async function createResource(
   pageId: string,
   input: ResourceCreateInput
 ): Promise<ResourceItem> {
+  // TODO(error-handling): Map Neon query, transaction, and constraint failures to safe domain errors.
   const db = getDb();
-  const [page] = await db
-    .select({ id: pages.id, notebookId: pages.notebookId })
-    .from(pages)
-    .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
-    .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
-    .limit(1);
-  if (!page) throw new ServiceError('Feuille introuvable.', 404);
+  return db.transaction(async (tx) => {
+    const [page] = await tx
+      .select({ id: pages.id, notebookId: pages.notebookId })
+      .from(pages)
+      .innerJoin(notebooks, eq(notebooks.id, pages.notebookId))
+      .where(and(eq(pages.id, pageId), eq(notebooks.userId, userId)))
+      .for('update')
+      .limit(1);
+    if (!page) throw new ServiceError('Feuille introuvable.', 404);
 
-  const [resource] = await db
-    .insert(resources)
-    .values({
-      pageId,
-      title: input.title,
-      url: input.url,
-      description: input.description,
-      imageUrl: input.imageUrl ?? null,
-      faviconUrl: input.faviconUrl ?? null,
-      category: input.category,
-      position: input.position,
-    })
-    .returning();
-  if (!resource) throw new ServiceError('Impossible de créer la ressource.', 500);
-  await db
-    .update(notebooks)
-    .set({ updatedAt: new Date() })
-    .where(eq(notebooks.id, page.notebookId));
-  return toResourceItem(resource);
+    const [resourceCount] = await tx
+      .select({ value: count() })
+      .from(resources)
+      .where(eq(resources.pageId, pageId));
+    if (Number(resourceCount?.value ?? 0) >= 6) {
+      throw new ServiceError(
+        'Une feuille ne peut contenir que six ressources.',
+        409
+      );
+    }
+
+    const [occupied] = await tx
+      .select({ id: resources.id })
+      .from(resources)
+      .where(
+        and(
+          eq(resources.pageId, pageId),
+          eq(resources.position, input.position)
+        )
+      )
+      .limit(1);
+    if (occupied) {
+      throw new ServiceError(
+        `L’emplacement ${input.position} est déjà occupé sur cette feuille.`,
+        409
+      );
+    }
+
+    const [resource] = await tx
+      .insert(resources)
+      .values({
+        pageId,
+        title: input.title,
+        url: input.url,
+        description: input.description,
+        imageUrl: input.imageUrl ?? null,
+        faviconUrl: input.faviconUrl ?? null,
+        category: input.category,
+        position: input.position,
+      })
+      .returning();
+    if (!resource) {
+      throw new ServiceError('Impossible de créer la ressource.', 500);
+    }
+    await tx
+      .update(notebooks)
+      .set({ updatedAt: new Date() })
+      .where(eq(notebooks.id, page.notebookId));
+    return toResourceItem(resource);
+  });
 }
 
 export async function getResourcesByPage(

@@ -1,328 +1,401 @@
 import dns from 'node:dns/promises';
-import http from 'node:http';
+import http, { type IncomingHttpHeaders } from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import type { LookupAddress, LookupOptions } from 'node:dns';
-import type { IncomingMessage } from 'node:http';
+import type { LookupAddress } from 'node:dns';
 import * as cheerio from 'cheerio';
 import type { UrlMetadataPreview } from '../types/devbook.ts';
+
+const REQUEST_TIMEOUT_MS = 5500;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_REDIRECTS = 3;
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
   'localhost.localdomain',
   'ip6-localhost',
   'ip6-loopback',
-  'metadata.google.internal',
   'metadata',
+  'metadata.google.internal',
+  'metadata.azure.internal',
+  'instance-data',
 ]);
-const BLOCKED_SUFFIXES = [
-  '.localhost',
-  '.local',
-  '.internal',
-  '.home.arpa',
-  '.test',
-  '.example',
-  '.invalid',
-  '.onion',
+
+const BLOCKED_IPV4_RANGES: ReadonlyArray<readonly [bigint, number]> = [
+  [0x00000000n, 8],
+  [0x0a000000n, 8],
+  [0x64400000n, 10],
+  [0x7f000000n, 8],
+  [0xa9fe0000n, 16],
+  [0xac100000n, 12],
+  [0xc0000000n, 24],
+  [0xc0000200n, 24],
+  [0xc0586300n, 24],
+  [0xc0a80000n, 16],
+  [0xc21fc400n, 24],
+  [0xc234c100n, 24],
+  [0xc2af3000n, 24],
+  [0xc6120000n, 15],
+  [0xc6336400n, 24],
+  [0xcb007100n, 24],
+  [0xe0000000n, 4],
+  [0xf0000000n, 4],
 ];
-const MAX_REDIRECTS = 3;
-const MAX_HTML_BYTES = 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 5500;
 
-type PinnedLookup = (
-  hostname: string,
-  options: LookupOptions,
-  callback: (
-    error: NodeJS.ErrnoException | null,
-    address: string | LookupAddress[],
-    family?: number
-  ) => void
-) => void;
+const IPV6_GLOBAL_UNICAST = 0x20000000000000000000000000000000n;
+const IPV6_2001_SPECIAL = 0x20010000000000000000000000000000n;
+const IPV6_DOCUMENTATION = 0x20010db8000000000000000000000000n;
+const IPV6_6TO4 = 0x20020000000000000000000000000000n;
+const IPV6_DOCUMENTATION_2 = 0x3fff0000000000000000000000000000n;
 
-function isPrivateOrReservedIpv4(ip: string): boolean {
-  const parts = ip.split('.').map((part) => Number.parseInt(part, 10));
-  if (
-    parts.length !== 4 ||
-    parts.some((part) => Number.isNaN(part) || part < 0 || part > 255)
-  ) {
-    return true;
-  }
-  const [a, b, c] = parts;
+export interface SafeAddress extends LookupAddress {}
 
-  if (
-    a === 0 ||
-    a === 10 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0) ||
-    (a === 192 && b === 88 && c === 99) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
-    (a === 203 && b === 0) ||
-    a >= 224
-  ) {
-    return true;
-  }
-  return false;
+export interface SafeHttpResponse {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
 }
 
-function ipv6ToBigInt(address: string): bigint | null {
-  const normalized = address.toLowerCase().split('%')[0];
-  if (!normalized) return null;
+export interface MetadataNetwork {
+  resolveAddresses?: (hostname: string) => Promise<LookupAddress[]>;
+  requestPinned?: (
+    url: URL,
+    address: SafeAddress,
+    timeoutMs: number,
+    maxBytes: number
+  ) => Promise<SafeHttpResponse>;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
 
-  let value = normalized;
-  if (value.includes('.')) {
-    const lastColon = value.lastIndexOf(':');
-    const ipv4 = value.slice(lastColon + 1);
-    if (net.isIP(ipv4) !== 4) return null;
-    const parts = ipv4.split('.').map(Number);
-    const high = ((parts[0] << 8) | parts[1]).toString(16);
-    const low = ((parts[2] << 8) | parts[3]).toString(16);
-    value = `${value.slice(0, lastColon)}:${high}:${low}`;
+export class UnsafeUrlError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeUrlError';
   }
+}
 
-  const halves = value.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const zeroCount = 8 - left.length - right.length;
+function isInCidr(address: bigint, network: bigint, prefix: number): boolean {
+  const mask = ((1n << BigInt(prefix)) - 1n) << BigInt(128 - prefix);
+  return (address & mask) === (network & mask);
+}
+
+function isInIpv4Cidr(address: bigint, network: bigint, prefix: number): boolean {
+  const mask = ((1n << BigInt(prefix)) - 1n) << BigInt(32 - prefix);
+  return (address & mask) === (network & mask);
+}
+
+function ipv4ToBigInt(ip: string): bigint | null {
+  const octets = ip.split('.');
   if (
-    zeroCount < 0 ||
-    (halves.length === 1 && zeroCount !== 0) ||
-    [...left, ...right].some((part) => !/^[0-9a-f]{1,4}$/.test(part))
+    octets.length !== 4 ||
+    octets.some(
+      (octet) =>
+        !/^\d{1,3}$/.test(octet) ||
+        Number(octet) > 255
+    )
   ) {
     return null;
   }
-  const groups = [
-    ...left,
-    ...Array.from({ length: zeroCount }, () => '0'),
-    ...right,
-  ];
-  return BigInt(`0x${groups.map((group) => group.padStart(4, '0')).join('')}`);
+  return octets.reduce((value, octet) => (value << 8n) + BigInt(octet), 0n);
 }
 
-export function isPrivateOrReservedIp(ip: string): boolean {
-  const version = net.isIP(ip);
-  if (version === 4) return isPrivateOrReservedIpv4(ip);
-  if (version !== 6) return true;
-
-  const value = ipv6ToBigInt(ip);
-  if (value === null) return true;
-  if (value <= 1n) return true;
-
-  const ipv4MappedPrefix = value >> 32n;
-  if (ipv4MappedPrefix === 0xffffn) {
-    const ipv4Value = Number(value & 0xffffffffn);
-    const ipv4 = [
-      (ipv4Value >>> 24) & 255,
-      (ipv4Value >>> 16) & 255,
-      (ipv4Value >>> 8) & 255,
-      ipv4Value & 255,
-    ].join('.');
-    return isPrivateOrReservedIpv4(ipv4);
+function ipv6ToBigInt(ip: string): bigint | null {
+  let normalized = ip.toLowerCase().split('%', 1)[0];
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':');
+    const ipv4Value = ipv4ToBigInt(normalized.slice(lastColon + 1));
+    if (lastColon < 0 || ipv4Value === null) return null;
+    const upper = Number((ipv4Value >> 16n) & 0xffffn).toString(16);
+    const lower = Number(ipv4Value & 0xffffn).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${upper}:${lower}`;
   }
 
-  const globalUnicast = value >> 125n === 1n;
-  if (!globalUnicast) return true;
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missingWords = 8 - left.length - right.length;
+  if (
+    (halves.length === 1 && missingWords !== 0) ||
+    (halves.length === 2 && missingWords < 1)
+  ) {
+    return null;
+  }
 
-  const isDocumentation = value >> 96n === 0x20010db8n;
-  const firstGroup = value >> 112n;
-  const secondGroup = (value >> 96n) & 0xffffn;
-  const isSpecial2001Block =
-    firstGroup === 0x2001n && secondGroup <= 0x01ffn;
-  const isSixToFour = firstGroup === 0x2002n;
-  const isIpv6Documentation = value >> 108n === 0x3fff0n;
-  return (
-    isDocumentation ||
-    isSpecial2001Block ||
-    isSixToFour ||
-    isIpv6Documentation
+  const words = [
+    ...left,
+    ...Array.from({ length: missingWords }, () => '0'),
+    ...right,
+  ];
+  if (words.length !== 8 || words.some((word) => !/^[\da-f]{1,4}$/.test(word))) {
+    return null;
+  }
+  return words.reduce(
+    (value, word) => (value << 16n) + BigInt(`0x${word}`),
+    0n
   );
 }
 
-function normalizedHostname(url: URL): string {
-  return url.hostname
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.$/, '');
+export function isPublicAddress(ip: string): boolean {
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const value = ipv4ToBigInt(ip);
+    if (value === null) return false;
+    return !BLOCKED_IPV4_RANGES.some(([network, prefix]) =>
+      isInIpv4Cidr(value, network, prefix)
+    );
+  }
+  if (family !== 6) return false;
+
+  const value = ipv6ToBigInt(ip);
+  if (value === null) return false;
+
+  const high96 = value >> 32n;
+  if (high96 === 0n) return false;
+  if (high96 === 0xffffn) {
+    const mappedIpv4 = (value & 0xffffffffn)
+      .toString()
+      .split('')
+      .reduce((acc, digit) => acc * 10 + Number(digit), 0);
+    const dotted = [
+      (mappedIpv4 >>> 24) & 255,
+      (mappedIpv4 >>> 16) & 255,
+      (mappedIpv4 >>> 8) & 255,
+      mappedIpv4 & 255,
+    ].join('.');
+    return isPublicAddress(dotted);
+  }
+
+  if (!isInCidr(value, IPV6_GLOBAL_UNICAST, 3)) return false;
+  if (isInCidr(value, IPV6_2001_SPECIAL, 23)) return false;
+  if (isInCidr(value, IPV6_DOCUMENTATION, 32)) return false;
+  if (isInCidr(value, IPV6_6TO4, 16)) return false;
+  if (isInCidr(value, IPV6_DOCUMENTATION_2, 20)) return false;
+  return true;
+}
+
+function normalizeHostname(url: URL): string {
+  return url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
 }
 
 function isBlockedHostname(hostname: string): boolean {
   return (
     BLOCKED_HOSTNAMES.has(hostname) ||
-    BLOCKED_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
+    [
+      '.localhost',
+      '.local',
+      '.internal',
+      '.home.arpa',
+      '.lan',
+      '.test',
+      '.example',
+      '.invalid',
+      '.onion',
+    ].some((suffix) => hostname.endsWith(suffix))
   );
 }
 
-async function assertSafeUrl(
-  rawUrl: string
-): Promise<{ url: URL; addresses: LookupAddress[] }> {
+function parseHttpUrl(rawUrl: string): URL {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    throw new Error('URL invalide.');
+    throw new UnsafeUrlError('URL invalide.');
   }
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('Seuls les protocoles HTTP et HTTPS sont autorisés.');
+    throw new UnsafeUrlError('Seuls les protocoles HTTP et HTTPS sont autorisés.');
   }
   if (url.username || url.password) {
-    throw new Error('Les identifiants intégrés dans l’URL sont interdits.');
+    throw new UnsafeUrlError('Les identifiants intégrés dans l’URL sont interdits.');
   }
   if (url.port && url.port !== '80' && url.port !== '443') {
-    throw new Error('Port non autorisé pour la récupération d’aperçu.');
+    throw new UnsafeUrlError('Port non autorisé pour la récupération d’aperçu.');
   }
 
-  const hostname = normalizedHostname(url);
+  const hostname = normalizeHostname(url);
   if (!hostname || isBlockedHostname(hostname)) {
-    throw new Error('Destination interne ou réservée non autorisée.');
+    throw new UnsafeUrlError('Destination interne ou réservée non autorisée.');
   }
+  return url;
+}
 
-  if (net.isIP(hostname) !== 0) {
-    if (isPrivateOrReservedIp(hostname)) {
-      throw new Error('Adresse IP privée ou réservée interdite.');
+async function resolveValidatedAddresses(
+  hostname: string,
+  resolver: (hostname: string) => Promise<LookupAddress[]>
+): Promise<SafeAddress[]> {
+  const family = net.isIP(hostname);
+  if (family !== 0) {
+    if (!isPublicAddress(hostname)) {
+      throw new UnsafeUrlError('Adresse IP privée ou réservée interdite.');
     }
-    return {
-      url,
-      addresses: [{ address: hostname, family: net.isIP(hostname) }],
-    };
+    return [{ address: hostname, family }];
   }
 
   let addresses: LookupAddress[];
   try {
-    addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+    addresses = await resolver(hostname);
   } catch {
     throw new Error('Impossible de résoudre le nom de domaine.');
   }
-
-  if (!addresses.length) {
+  if (addresses.length === 0) {
     throw new Error('Aucune adresse IP résolue pour ce domaine.');
   }
-  if (addresses.some(({ address }) => isPrivateOrReservedIp(address))) {
-    throw new Error('Destination réseau privée ou réservée bloquée.');
+  if (addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new UnsafeUrlError('Destination réseau privée ou réservée bloquée.');
   }
 
-  return { url, addresses };
+  return [
+    ...new Map(
+      addresses.map((address) => [
+        `${address.family}:${address.address}`,
+        address,
+      ])
+    ).values(),
+  ];
 }
 
-function pinnedLookup(addresses: LookupAddress[]): PinnedLookup {
+function makePinnedLookup(
+  address: SafeAddress
+): NonNullable<http.RequestOptions['lookup']> {
   return (_hostname, options, callback) => {
-    const compatible = addresses.filter(
-      (address) => !options.family || address.family === options.family
-    );
-    if (compatible.length === 0) {
-      callback(new Error('Aucune adresse sûre compatible.'), '', 0);
-      return;
-    }
     if (options.all) {
-      callback(null, compatible);
+      callback(null, [address]);
       return;
     }
-    callback(null, compatible[0].address, compatible[0].family);
+    callback(null, address.address, address.family);
   };
 }
 
-function requestPinned(
+export function requestPinned(
   url: URL,
-  addresses: LookupAddress[]
-): Promise<{ response: IncomingMessage; cancelTimeout: () => void }> {
+  address: SafeAddress,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxBytes = MAX_RESPONSE_BYTES
+): Promise<SafeHttpResponse> {
   return new Promise((resolve, reject) => {
-    const transport = url.protocol === 'https:' ? https : http;
-    const request = transport.request(
-      url,
-      {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'DevBookPreviewBot/1.0 (+https://devbook.app)',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
-          'Accept-Language': 'fr,en;q=0.8',
-        },
-        lookup: pinnedLookup(addresses),
-        maxHeaderSize: 16 * 1024,
+    let settled = false;
+    let request: http.ClientRequest;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const finish = (
+      error: Error | null,
+      response?: SafeHttpResponse
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else if (response) resolve(response);
+    };
+
+    const onResponse = (incoming: http.IncomingMessage) => {
+      const contentLength = Number(incoming.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        finish(new Error('La réponse dépasse la taille maximale autorisée.'));
+        incoming.destroy();
+        request.destroy();
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      incoming.on('data', (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buffer.byteLength;
+        if (totalBytes > maxBytes) {
+          finish(new Error('La réponse dépasse la taille maximale autorisée.'));
+          incoming.destroy();
+          request.destroy();
+          return;
+        }
+        chunks.push(buffer);
+      });
+      incoming.on('end', () =>
+        finish(null, {
+          status: incoming.statusCode ?? 0,
+          headers: incoming.headers,
+          body: Buffer.concat(chunks),
+        })
+      );
+      incoming.on('aborted', () =>
+        finish(new Error('La réponse a été interrompue.'))
+      );
+      incoming.on('error', (error) => finish(error));
+    };
+
+    const options: http.RequestOptions = {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'DevBookPreviewBot/1.0 (+https://devbook.app)',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+        'Accept-Language': 'fr,en;q=0.8',
       },
-      (response) => resolve({ response, cancelTimeout })
-    );
-    const timer = setTimeout(
-      () => request.destroy(new Error('Délai de récupération dépassé.')),
-      REQUEST_TIMEOUT_MS
-    );
-    const cancelTimeout = () => clearTimeout(timer);
-    request.once('error', (error) => {
-      cancelTimeout();
-      reject(error);
-    });
+      lookup: makePinnedLookup(address),
+    };
+
+    if (url.protocol === 'https:') {
+      const hostname = normalizeHostname(url);
+      request = https.request(
+        url,
+        net.isIP(hostname) === 0 ? { ...options, servername: hostname } : options,
+        onResponse
+      );
+    } else {
+      request = http.request(url, options, onResponse);
+    }
+    timer = setTimeout(() => {
+      request.destroy(new Error('Délai de récupération dépassé.'));
+    }, timeoutMs);
+    request.on('error', (error) => finish(error));
     request.end();
   });
 }
 
-function readLimitedText(
-  response: IncomingMessage,
-  maxBytes: number
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve(Buffer.concat(chunks).toString('utf8'));
-    };
-
-    response.on('data', (chunk: Buffer | string) => {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      const available = maxBytes - total;
-      chunks.push(bytes.subarray(0, available));
-      total += Math.min(bytes.byteLength, available);
-      if (bytes.byteLength > available) {
-        response.destroy();
-        finish();
-      }
-    });
-    response.once('end', finish);
-    response.once('error', (error) => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    });
-  });
+async function withTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+  message: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
-function resolvePublicHttpUrl(
-  candidate: string | undefined,
-  baseUrl: string
-): string | null {
-  if (!candidate?.trim()) return null;
+function isSafeImageUrl(candidate: string | undefined, baseUrl: string): string | null {
+  if (!candidate) return null;
   try {
-    const resolved = new URL(candidate.trim(), baseUrl);
+    const url = new URL(candidate.trim(), baseUrl);
+    const hostname = normalizeHostname(url);
     if (
-      (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') ||
-      resolved.username ||
-      resolved.password
-    ) {
-      return null;
-    }
-    const hostname = normalizedHostname(resolved);
-    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.username ||
+      url.password ||
+      (url.port && url.port !== '80' && url.port !== '443') ||
       isBlockedHostname(hostname) ||
-      (net.isIP(hostname) !== 0 && isPrivateOrReservedIp(hostname))
+      (net.isIP(hostname) !== 0 && !isPublicAddress(hostname))
     ) {
       return null;
     }
-    return resolved.toString();
+    return url.toString();
   } catch {
     return null;
   }
 }
 
-function fallbackPreview(url: URL, warning: string): UrlMetadataPreview {
+function fallbackMetadata(url: URL, warning: string): UrlMetadataPreview {
   return {
     url: url.toString(),
-    title: url.hostname.replace(/^www\./, ''),
+    title: normalizeHostname(url).replace(/^www\./, ''),
     description: '',
     imageUrl: null,
     faviconUrl: null,
@@ -331,105 +404,129 @@ function fallbackPreview(url: URL, warning: string): UrlMetadataPreview {
   };
 }
 
+function readMeta($: cheerio.CheerioAPI, selectors: string[]): string | undefined {
+  for (const selector of selectors) {
+    const value = $(selector).first().attr('content')?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
 export async function fetchSafeUrlMetadata(
-  rawUrl: string
+  rawUrl: string,
+  network: MetadataNetwork = {}
 ): Promise<UrlMetadataPreview> {
-  let current = await assertSafeUrl(rawUrl);
+  const resolver =
+    network.resolveAddresses ??
+    ((hostname) => dns.lookup(hostname, { all: true, verbatim: true }));
+  const requester = network.requestPinned ?? requestPinned;
+  const timeoutMs = network.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxResponseBytes = network.maxResponseBytes ?? MAX_RESPONSE_BYTES;
+  let currentUrl = parseHttpUrl(rawUrl);
+  const fallbackTitle = normalizeHostname(currentUrl).replace(/^www\./, '');
+  const deadline = Date.now() + timeoutMs;
 
   try {
-    let response: IncomingMessage | undefined;
-    let cancelTimeout = () => {};
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const request = await requestPinned(current.url, current.addresses);
-      response = request.response;
-      cancelTimeout = request.cancelTimeout;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error('Délai de récupération dépassé.');
+      }
 
-      const status = response.statusCode ?? 0;
-      if (status >= 300 && status < 400) {
+      const hostname = normalizeHostname(currentUrl);
+      if (isBlockedHostname(hostname)) {
+        throw new UnsafeUrlError('Destination interne ou réservée non autorisée.');
+      }
+
+      const addresses = await withTimeout(
+        resolveValidatedAddresses(hostname, resolver),
+        remainingMs,
+        'Délai de résolution DNS dépassé.'
+      );
+      const address = addresses[0];
+      const response = await requester(
+        currentUrl,
+        address,
+        Math.max(1, deadline - Date.now()),
+        maxResponseBytes
+      );
+
+      if (response.body.byteLength > maxResponseBytes) {
+        throw new Error('La réponse dépasse la taille maximale autorisée.');
+      }
+
+      if (response.status >= 300 && response.status < 400) {
         const location = response.headers.location;
-        cancelTimeout();
-        response.destroy();
-        if (!location || hop === MAX_REDIRECTS) break;
-        current = await assertSafeUrl(
-          new URL(location, current.url.toString()).toString()
-        );
+        if (typeof location !== 'string' || hop === MAX_REDIRECTS) break;
+        currentUrl = parseHttpUrl(new URL(location, currentUrl).toString());
         continue;
       }
-      break;
+
+      if (response.status < 200 || response.status >= 300) {
+        return fallbackMetadata(
+          currentUrl,
+          'Ce site n’autorise pas la lecture automatique de son aperçu. Tu peux saisir les informations manuellement.'
+        );
+      }
+
+      const contentType = String(response.headers['content-type'] ?? '').toLowerCase();
+      if (
+        !contentType.includes('text/html') &&
+        !contentType.includes('application/xhtml+xml')
+      ) {
+        return fallbackMetadata(
+          currentUrl,
+          'Le lien ne pointe pas vers une page HTML standard. Tu peux compléter le titre et la description manuellement.'
+        );
+      }
+
+      const $ = cheerio.load(response.body.toString('utf8'));
+      const title = (
+        readMeta($, [
+          'meta[property="og:title"]',
+          'meta[name="twitter:title"]',
+        ]) ||
+        $('title').first().text().trim() ||
+        fallbackTitle
+      ).slice(0, 120);
+      const description = (
+        readMeta($, [
+          'meta[property="og:description"]',
+          'meta[name="twitter:description"]',
+          'meta[name="description"]',
+        ]) || ''
+      ).slice(0, 320);
+      const imageCandidate =
+        readMeta($, [
+          'meta[property="og:image"]',
+          'meta[property="og:image:secure_url"]',
+          'meta[name="twitter:image"]',
+        ]);
+      const iconCandidate =
+        $('link[rel="icon"]').first().attr('href') ||
+        $('link[rel="shortcut icon"]').first().attr('href') ||
+        $('link[rel="apple-touch-icon"]').first().attr('href') ||
+        '/favicon.ico';
+
+      return {
+        url: currentUrl.toString(),
+        title,
+        description,
+        imageUrl: isSafeImageUrl(imageCandidate, currentUrl.toString()),
+        faviconUrl: isSafeImageUrl(iconCandidate, currentUrl.toString()),
+        fetchedSuccessfully: true,
+      };
     }
 
-    if (!response || !response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
-      cancelTimeout();
-      return fallbackPreview(
-        current.url,
-        'Ce site ne permet pas de lire automatiquement son aperçu. Tu peux saisir les informations manuellement.'
-      );
-    }
-
-    const contentType = (response.headers['content-type'] ?? '').toLowerCase();
-    if (
-      !contentType.includes('text/html') &&
-      !contentType.includes('application/xhtml+xml')
-    ) {
-      cancelTimeout();
-      response.destroy();
-      return fallbackPreview(
-        current.url,
-        'Le lien ne pointe pas vers une page HTML standard. Tu peux compléter les informations manuellement.'
-      );
-    }
-
-    let html: string;
-    try {
-      html = await readLimitedText(response, MAX_HTML_BYTES);
-    } finally {
-      cancelTimeout();
-    }
-
-    const $ = cheerio.load(html);
-    const fallbackTitle = current.url.hostname.replace(/^www\./, '');
-    const title = (
-      $('meta[property="og:title"]').attr('content')?.trim() ||
-      $('meta[name="twitter:title"]').attr('content')?.trim() ||
-      $('title').first().text().trim() ||
-      fallbackTitle
-    ).slice(0, 120);
-    const description = (
-      $('meta[property="og:description"]').attr('content')?.trim() ||
-      $('meta[name="twitter:description"]').attr('content')?.trim() ||
-      $('meta[name="description"]').attr('content')?.trim() ||
-      ''
-    ).slice(0, 320);
-    const imageCandidate =
-      $('meta[property="og:image"]').attr('content') ||
-      $('meta[property="og:image:secure_url"]').attr('content') ||
-      $('meta[name="twitter:image"]').attr('content');
-    const iconCandidate =
-      $('link[rel="icon"]').attr('href') ||
-      $('link[rel="shortcut icon"]').attr('href') ||
-      $('link[rel="apple-touch-icon"]').attr('href') ||
-      '/favicon.ico';
-
-    return {
-      url: current.url.toString(),
-      title,
-      description,
-      imageUrl: resolvePublicHttpUrl(imageCandidate, current.url.toString()),
-      faviconUrl: resolvePublicHttpUrl(iconCandidate, current.url.toString()),
-      fetchedSuccessfully: true,
-    };
+    return fallbackMetadata(
+      currentUrl,
+      'Ce site n’autorise pas la lecture automatique de son aperçu. Tu peux saisir les informations manuellement.'
+    );
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes('interdit') ||
-        error.message.includes('autorisée') ||
-        error.message.includes('bloquée') ||
-        error.message.includes('invalide'))
-    ) {
-      throw error;
-    }
-    return fallbackPreview(
-      current.url,
+    if (error instanceof UnsafeUrlError) throw error;
+    // TODO(error-handling): Classify DNS, timeout, redirect, and invalid-response failures for safe recovery.
+    return fallbackMetadata(
+      currentUrl,
       'Impossible de récupérer les métadonnées automatiquement (délai dépassé ou accès restreint). Complète les champs manuellement.'
     );
   }

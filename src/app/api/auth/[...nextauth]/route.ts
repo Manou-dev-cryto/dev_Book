@@ -7,7 +7,10 @@ async function handle(request: NextRequest) {
     const endpoint = new URL(request.url).pathname.split('/').at(-1);
     if (endpoint === 'session') return Response.json(null);
     if (endpoint === 'providers') return Response.json({});
-    return Response.json({ error: configError }, { status: 503 });
+    return Response.json(
+      { error: 'Authentification temporairement indisponible.' },
+      { status: 503 }
+    );
   }
 
   const { handlers } = await import('../../../../auth.ts');

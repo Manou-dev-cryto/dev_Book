@@ -1,6 +1,6 @@
 # DevBook
 
-DevBook est une application Next.js App Router pour organiser cahiers, feuilles et ressources de développement. Neon PostgreSQL stocke les données, Drizzle ORM gère le schéma et Auth.js fournit des sessions persistées en base. La connexion Google et l’inscription/connexion par e-mail utilisent des cookies HTTP-only.
+DevBook est une application Next.js App Router pour organiser cahiers, feuilles et ressources de développement. Neon PostgreSQL stocke les données, Drizzle ORM gère le schéma et Auth.js fournit des sessions persistées en base. La connexion et la création de compte passent par Google OAuth et Auth.js.
 
 ## Prérequis et lancement
 
@@ -19,7 +19,7 @@ Le serveur de développement Next.js écoute sur `http://localhost:3000`.
 
 ## Neon et migrations
 
-1. Créer un projet Neon et copier sa chaîne de connexion PostgreSQL (de préférence la connexion pooled) dans `DATABASE_URL`.
+1. Créer un projet Neon et copier la chaîne pooled dans `DATABASE_URL` et la chaîne directe dans `DATABASE_URL_UNPOOLED`.
 2. Générer une migration après une modification de `src/db/schema.ts` :
 
    ```bash
@@ -38,6 +38,7 @@ Le serveur de développement Next.js écoute sur `http://localhost:3000`.
 `bun run db:check` vérifie la cohérence des migrations; `bun run db:verify` vérifie tables et index présents dans Neon. `bun run db:push` synchronise directement le schéma et convient uniquement à une base de développement jetable. Ne l’exécute pas contre une base de production. Avant tout déploiement, sauvegarder la base cible, examiner le SQL généré et appliquer les migrations avec une validation explicite.
 
 `DATABASE_URL` est utilisée exclusivement dans le code serveur (`src/db/`) et ne doit jamais être préfixée par `NEXT_PUBLIC_`.
+Drizzle privilégie `DATABASE_URL_UNPOOLED` pour les migrations; ne lance aucune migration avant d’avoir confirmé la branche Neon cible.
 
 ## Auth.js et Google OAuth
 
@@ -48,7 +49,9 @@ AUTH_SECRET=
 AUTH_GOOGLE_ID=
 AUTH_GOOGLE_SECRET=
 AUTH_URL=http://localhost:3000
+AUTH_TRUST_HOST=
 DATABASE_URL=
+DATABASE_URL_UNPOOLED=
 ```
 
 Générer un secret aléatoire avec `openssl rand -base64 32`. En production, définir `AUTH_URL` sur l’origine HTTPS réelle. Enregistrer chaque secret dans le gestionnaire de secrets de l’environnement d’hébergement, jamais dans Git ou une variable `NEXT_PUBLIC_*`.
@@ -65,12 +68,9 @@ Générer un secret aléatoire avec `openssl rand -base64 32`. En production, d�
    - Production : `https://<domaine-réel-de-DevBook>/api/auth/callback/google`
 7. Copier le Client ID dans `AUTH_GOOGLE_ID` et le Client Secret dans `AUTH_GOOGLE_SECRET`. Ne pas les mettre dans le navigateur.
 
-Le bouton « Continuer avec Google » utilise Auth.js, redirige vers `/dashboard` après succès et ne permet que des retours sur l’origine de l’application. Les sessions OAuth sont stockées dans la table `sessions`; les utilisateurs et comptes Google sont conservés dans `users` et `accounts`. Auth.js ne lie pas automatiquement un compte Google à un compte e-mail/mot de passe existant sur la seule base de l’adresse e-mail.
+Le bouton « Continuer avec Google » utilise Auth.js, redirige vers `/dashboard` après succès et ne permet que des retours sur l’origine de l’application. La première connexion crée un compte; les sessions OAuth sont stockées dans `sessions`, et les utilisateurs et comptes Google dans `users` et `accounts`. Auth.js ne lie pas automatiquement un compte existant à un compte Google sur la seule base de l’adresse e-mail.
 
 Les pages `/dashboard`, `/notebooks`, `/notebooks/[id]` et `/favorites` vérifient la session côté serveur. Les services tirent toujours l’identifiant propriétaire de cette session et contrôlent l’appartenance avant modification/suppression.
-
-L’inscription e-mail existante est conservée. Les mots de passe sont hachés avec scrypt et jamais stockés en clair; les sessions utilisent les mêmes cookies HTTP-only/SameSite que l’application et sont persistées en base.
-Les tentatives d’inscription/connexion par adresse sont limitées en base à huit par fenêtre de quinze minutes.
 
 ## Modèle de données
 
@@ -83,32 +83,9 @@ Les tentatives d’inscription/connexion par adresse sont limitées en base à h
 
 Les migrations Drizzle se trouvent dans `src/db/migrations/`.
 
-## Données d’une ancienne base
+## Données historiques
 
-La migration du code n’a pas été exécutée sur une base distante. Le script `scripts/migrate-supabase-data.ts` importe les tables DevBook et les profils/identités Google depuis le schéma Supabase de ce dépôt; il préserve les UUID utilisateurs et ressources, refuse toute cible Neon déjà peuplée, et démarre en simulation sans écrire.
-
-1. Faire une sauvegarde vérifiée de Supabase et arrêter temporairement les écritures avant l’export.
-2. Créer une base Neon de test et appliquer les migrations Drizzle.
-3. Fournir les URL de connexion uniquement pour la commande, sans les sauvegarder dans Git ou le frontend, puis lancer la simulation :
-
-   ```bash
-   SOURCE_DATABASE_URL='<URL PostgreSQL source Supabase>' \
-   DATABASE_URL='<URL PostgreSQL cible Neon de test>' \
-   bun run db:import-supabase
-   ```
-
-4. Vérifier les comptes et les nombres de lignes source annoncés, puis seulement si la cible de test est correcte relancer avec `--apply` et le marqueur d’accord :
-
-   ```bash
-   SOURCE_DATABASE_URL='<URL PostgreSQL source Supabase>' \
-   DATABASE_URL='<URL PostgreSQL cible Neon de test>' \
-   CONFIRM_DATA_IMPORT=devbook-supabase-to-neon \
-   bun run db:import-supabase --apply
-   ```
-
-Le script lit la source dans une transaction cohérente en lecture seule et copie les enregistrements dans une transaction Neon unique. Les mots de passe Supabase bcrypt sont temporairement acceptés et convertis en scrypt après une connexion réussie. Les sessions ne sont pas importées. Ce script ne couvre pas une exportation Firebase/Cloud SQL antérieure au Supabase; ces sources exigent un export et une correspondance distincts. Aucune base distante n’a été modifiée pendant cette tâche.
-
-Les sessions Firebase/Supabase ne sont pas transférables. Les identités Google présentes dans `auth.identities` sont reprises avec leur sujet fournisseur (`sub`); les comptes OAuth doivent être confirmés après import. Ne pas relier automatiquement d’autres comptes sur la seule base d’un e-mail. Conserver une copie des anciennes sources et l’export jusqu’à validation de l’import.
+Aucune donnée historique n’a été importée et aucune base distante n’a été modifiée. Les exports et correspondances d’identifiants historiques doivent être obtenus et validés avant toute migration vers une branche Neon de développement. Les comptes Google existants doivent être rapprochés à partir d’identifiants vérifiés; ne pas relier des comptes automatiquement sur la seule base d’une adresse e-mail. Voir `docs/FIREBASE_REMOVAL_REPORT.md`.
 
 ## Vérifications et déploiement
 

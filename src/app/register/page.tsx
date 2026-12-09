@@ -9,5 +9,5 @@ export default async function RegisterPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { error } = await searchParams;
-  return <LoginScreen mode="register" initialError={getAuthErrorMessage(error)} />;
+  return <LoginScreen initialError={getAuthErrorMessage(error)} />;
 }

@@ -8,57 +8,36 @@ import {
   type ReactNode,
 } from 'react';
 import { SessionProvider, signIn, signOut, useSession } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
 
 interface AuthContextValue {
   user: { id: string; email?: string | null; name?: string | null } | null;
   loading: boolean;
   authError: string | null;
+  googleOAuthConfigured: boolean;
   login: () => Promise<void>;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
-  signUp: (
-    email: string,
-    password: string,
-    displayName: string
-  ) => Promise<void>;
   logout: () => Promise<void>;
   clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function submitPasswordAuth(
-  path: string,
-  payload: Record<string, string>
-) {
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new Error('Le service de connexion est momentanément indisponible.');
-  }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(
-      typeof data?.error === 'string'
-        ? data.error
-        : 'La demande de connexion a échoué.'
-    );
-  }
-}
-
-function AuthStateProvider({ children }: { children: ReactNode }) {
-  const { data: session, status, update } = useSession();
-  const router = useRouter();
+function AuthStateProvider({
+  children,
+  googleOAuthConfigured,
+}: {
+  children: ReactNode;
+  googleOAuthConfigured: boolean;
+}) {
+  const { data: session, status } = useSession();
   const [authError, setAuthError] = useState<string | null>(null);
 
   const login = useCallback(async () => {
     setAuthError(null);
+    if (!googleOAuthConfigured) {
+      const error = 'La connexion Google n’est pas configurée.';
+      setAuthError(error);
+      throw new Error(error);
+    }
     try {
       await signIn('google', { redirectTo: '/dashboard' });
     } catch (error) {
@@ -67,52 +46,7 @@ function AuthStateProvider({ children }: { children: ReactNode }) {
       );
       throw error;
     }
-  }, []);
-
-  const loginWithEmail = useCallback(
-    async (email: string, password: string) => {
-      setAuthError(null);
-      try {
-        await submitPasswordAuth('/api/password-auth/login', {
-          email,
-          password,
-        });
-        await update();
-        router.replace('/dashboard');
-        router.refresh();
-      } catch (error) {
-        setAuthError(
-          error instanceof Error ? error.message : 'La connexion a échoué.'
-        );
-        throw error;
-      }
-    },
-    [router, update]
-  );
-
-  const signUp = useCallback(
-    async (email: string, password: string, displayName: string) => {
-      setAuthError(null);
-      try {
-        await submitPasswordAuth('/api/password-auth/register', {
-          email,
-          password,
-          displayName,
-        });
-        await update();
-        router.replace('/dashboard');
-        router.refresh();
-      } catch (error) {
-        setAuthError(
-          error instanceof Error
-            ? error.message
-            : 'La création du compte a échoué.'
-        );
-        throw error;
-      }
-    },
-    [router, update]
-  );
+  }, [googleOAuthConfigured]);
 
   const logout = useCallback(async () => {
     setAuthError(null);
@@ -125,9 +59,8 @@ function AuthStateProvider({ children }: { children: ReactNode }) {
         user: session?.user?.id ? session.user : null,
         loading: status === 'loading',
         authError,
+        googleOAuthConfigured,
         login,
-        loginWithEmail,
-        signUp,
         logout,
         clearError: () => setAuthError(null),
       }}
@@ -137,10 +70,18 @@ function AuthStateProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function AuthProvider({ children }: { children: ReactNode }) {
+export function AuthProvider({
+  children,
+  googleOAuthConfigured,
+}: {
+  children: ReactNode;
+  googleOAuthConfigured: boolean;
+}) {
   return (
     <SessionProvider>
-      <AuthStateProvider>{children}</AuthStateProvider>
+      <AuthStateProvider googleOAuthConfigured={googleOAuthConfigured}>
+        {children}
+      </AuthStateProvider>
     </SessionProvider>
   );
 }

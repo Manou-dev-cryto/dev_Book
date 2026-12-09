@@ -1,4 +1,4 @@
-import { getCurrentSession } from '../../../lib/auth/session.ts';
+import { getCurrentUserId } from '../../../lib/auth/session.ts';
 import { getServerAuthConfigError } from '../../../lib/auth/config.ts';
 import {
   favoriteInputSchema,
@@ -73,9 +73,10 @@ async function handle(
   try {
     if (method !== 'GET') ensureSameOrigin(request);
     const configError = getServerAuthConfigError();
-    if (configError) return jsonError(configError, 503);
-    const session = await getCurrentSession();
-    const userId = session?.user?.id;
+    if (configError) {
+      return jsonError('Service temporairement indisponible.', 503);
+    }
+    const userId = await getCurrentUserId();
     if (!userId) return jsonError('Authentification requise.', 401);
 
     const { path } = await context.params;
@@ -257,6 +258,7 @@ async function handle(
 
     return jsonError('Route introuvable.', 404);
   } catch (error) {
+    // TODO(error-handling): Centralize safe API errors, status mapping, and redacted diagnostics.
     if (error instanceof ServiceError) {
       return jsonError(error.message, error.statusCode);
     }

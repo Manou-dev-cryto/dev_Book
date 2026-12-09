@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { AuthProvider } from '../context/AuthContext.tsx';
+import { getAuthConfiguration } from '../lib/auth/config.ts';
 import '../index.css';
 
 export const metadata: Metadata = {
@@ -39,7 +40,13 @@ export default function RootLayout({
         />
       </head>
       <body className="bg-[#EFE8DA] text-[#1F1A17] antialiased selection:bg-[#6D28D9]/15 selection:text-[#4C1D95]">
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider
+          googleOAuthConfigured={
+            getAuthConfiguration().googleOAuthConfigured
+          }
+        >
+          {children}
+        </AuthProvider>
       </body>
     </html>
   );

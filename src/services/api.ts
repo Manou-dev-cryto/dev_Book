@@ -7,6 +7,7 @@ import type {
   UrlMetadataPreview,
 } from '../types/devbook.ts';
 
+// TODO(error-handling): Normalize API failures into localized messages and safe retry guidance.
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
